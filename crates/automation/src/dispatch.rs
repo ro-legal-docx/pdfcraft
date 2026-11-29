@@ -551,11 +551,22 @@ impl Automation {
                 } else {
                     pdfcraft_engine::text_fonts::installed_directories()
                 };
-                json!({"fonts": pdfcraft_engine::text_fonts::discover(&roots).into_iter().map(|f| json!({"path":f.path,"family":f.family,"font":f.face})).collect::<Vec<_>>()})
+                let fonts = pdfcraft_engine::text_fonts::discover(&roots).into_iter().map(|f| {
+                    let mut font = json!({"path":f.path,"family":f.family,"font":f.face});
+                    if let Some(index) = f.index {
+                        font["face"] = json!(index);
+                    }
+                    font
+                });
+                json!({"fonts": fonts.collect::<Vec<_>>()})
             }
             "text_font_import" => {
                 let page = self.page(&a)?;
                 let path = self.resolve(a.str("path")?, false)?;
+                let face = a
+                    .opt_int("face")?
+                    .map(|i| u32::try_from(i).map_err(|_| ToolError::InvalidArgs("face must be a face number, from 0".into())))
+                    .transpose()?;
                 let file = std::fs::File::open(&path).map_err(failed)?;
                 use std::io::Read;
                 let mut bytes = Vec::new();
@@ -563,6 +574,7 @@ impl Automation {
                 if bytes.len() > 16 << 20 {
                     return Err(ToolError::InvalidArgs("font input exceeds 16 MiB".into()));
                 }
+                let bytes = pdfcraft_engine::text_fonts::face_bytes(bytes, face).map_err(ToolError::InvalidArgs)?;
                 let before: Vec<_> = self.doc(&a)?.text_editor_fonts(page).into_iter().map(|f| f.resource).collect();
                 let mut out = self.apply(&a, Edit::RegisterTextFont { page, bytes: Arc::new(bytes) })?;
                 let added = self

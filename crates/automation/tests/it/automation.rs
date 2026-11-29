@@ -812,6 +812,34 @@ fn explicit_font_and_disjoint_ranges_save_reopen_through_tools() {
 }
 
 #[test]
+fn a_collection_face_is_listed_and_imported_by_its_number() {
+    let dir = workdir("font-collection");
+    let regular = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").as_slice();
+    let medium = include_bytes!("../../../../assets/fonts/Inter-Medium.ttf").as_slice();
+    std::fs::write(dir.join("pair.ttc"), pdfcraft_fonts::embedding::join_collection(&[regular, medium])).unwrap();
+    std::fs::write(dir.join("single.ttf"), regular).unwrap();
+    let mut a = auto(&dir);
+    let found = ok(&mut a, "text_font_files", json!({}));
+    let listed: Vec<_> = found["fonts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["font"].as_str().unwrap().to_owned(), f["face"].as_u64(), f["path"].as_str().unwrap().rsplit('/').next().unwrap().to_owned()))
+        .collect();
+    let expected = [("Inter-Medium", Some(1), "pair.ttc"), ("Inter-Regular", Some(0), "pair.ttc"), ("Inter-Regular", None, "single.ttf")];
+    assert_eq!(listed, expected.map(|(f, i, p)| (f.to_owned(), i, p.to_owned())), "{found}");
+    let id = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let second = ok(&mut a, "text_font_import", json!({"doc":id,"page":1,"path":"pair.ttc","face":1}));
+    assert_eq!(second["font"], "Inter-Medium");
+    let first = ok(&mut a, "text_font_import", json!({"doc":id,"page":1,"path":"pair.ttc"}));
+    assert_eq!(first["font"], "Inter-Regular", "face 0 by default");
+    assert!(a.call("text_font_import", &json!({"doc":id,"page":1,"path":"pair.ttc","face":2})).is_err());
+    assert!(a.call("text_font_import", &json!({"doc":id,"page":1,"path":"single.ttf","face":1})).is_err());
+    assert!(a.call("text_font_import", &json!({"doc":id,"page":1,"path":"pair.ttc","face":-1})).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn added_arabic_text_keeps_copy_search_and_editor_order_after_retyping_and_reopen() {
     if pdfcraft_fonts::document_arabic_font().is_none() {
         eprintln!("set CRAFT_FONTS_DIR to exercise added Arabic text");
