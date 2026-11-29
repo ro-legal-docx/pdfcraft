@@ -48,8 +48,13 @@ pub fn names(bytes: &[u8]) -> Result<(String, String), String> {
     Ok((family, postscript))
 }
 
-/// A selected external font is document input. Require its own open-licence declaration;
-/// never turn a proprietary system-interface fallback into an exported PDF font.
+/// A font file the user selected (or one found among the installed fonts) is document input.
+/// What decides is the embedding permission the font declares itself, in its OS/2 `fsType`
+/// ([`validate`]): installable (0) and editable (8) faces are accepted, a "no subsetting" face
+/// (0x0100) is accepted because the complete program is embedded anyway, and restricted-licence
+/// (0x0002), preview-and-print (0x0004) and bitmap-only (0x0200) faces are refused. The face is
+/// read only from the user's computer and never bundled. The family exclusions of the asset
+/// policy still apply.
 pub fn validate_document_input(bytes: &[u8]) -> Result<(), String> {
     use skrifa::string::StringId;
     let (family, _) = names(bytes)?;
@@ -62,11 +67,109 @@ pub fn validate_document_input(bytes: &[u8]) -> Result<(), String> {
     if any_name_record(&f, &[StringId::COPYRIGHT_NOTICE, StringId::MANUFACTURER], |t| t.to_ascii_lowercase().contains("adobe")) != Some(false) {
         return Err("Adobe-authored font assets are excluded by the project's asset policy".into());
     }
-    let licences = ["SIL OPEN FONT", "SIL Open Font", "Apache License", "Ubuntu Font Licence", "Bitstream Vera", "MIT License"];
-    if any_name_record(&f, &[StringId::LICENSE_DESCRIPTION], |t| licences.iter().any(|l| t.contains(l))) != Some(true) {
-        return Err("select an openly licensed font whose name table declares its licence (OFL, Apache, Ubuntu, Bitstream Vera or MIT)".into());
-    }
     Ok(())
+}
+
+/// Faces one collection file may hold here; Apple's largest system collections have about 20.
+pub const MAX_COLLECTION_FACES: u32 = 64;
+
+/// The number of faces in a font collection (`ttcf`), or `None` for a standalone font file.
+pub fn collection_len(bytes: &[u8]) -> Option<u32> {
+    skrifa::raw::CollectionRef::new(bytes).ok().map(|c| c.len())
+}
+
+/// The standalone font program of face `index` (numbered from 0). A standalone file has only
+/// face 0 and is returned as it is. A face of a collection (`.ttc`) is copied out with its own
+/// table directory, because a PDF font program is never a collection: its tables are copied
+/// unchanged, `head.checkSumAdjustment` is computed again, and a `DSIG` table (which signs the
+/// collection, not the face) is left out. The result is checked like any `.ttf`/`.otf` file.
+pub fn standalone_face(bytes: &[u8], index: u32) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+    use skrifa::Tag;
+    let Ok(collection) = skrifa::raw::CollectionRef::new(bytes) else {
+        return if index == 0 {
+            Ok(std::borrow::Cow::Borrowed(bytes))
+        } else {
+            Err(format!("this font file holds a single face, so face {index} does not exist"))
+        };
+    };
+    let faces = collection.len();
+    if faces > MAX_COLLECTION_FACES {
+        return Err(format!("the font collection has {faces} faces, more than {MAX_COLLECTION_FACES}"));
+    }
+    let face = collection.get(index).map_err(|_| format!("the font collection has no face {index} (its {faces} faces are numbered from 0)"))?;
+    let mut tables = Vec::new();
+    for record in face.table_directory.table_records() {
+        let tag = record.tag();
+        if tag == Tag::new(b"DSIG") {
+            continue;
+        }
+        let data = face.table_data(tag).ok_or("a table of the font collection lies outside the file")?;
+        tables.push((tag, record.checksum(), data.as_bytes()));
+    }
+    tables.sort_by_key(|(tag, ..)| *tag);
+    tables.dedup_by_key(|(tag, ..)| *tag);
+    let count = u16::try_from(tables.len()).ok().filter(|n| *n > 0 && *n <= 4095).ok_or("the font collection face has no usable table directory")?;
+    let padded = |len: usize| len.div_ceil(4) * 4;
+    let header = 12 + 16 * tables.len();
+    let total = tables.iter().fold(header, |sum, (_, _, data)| sum.saturating_add(padded(data.len())));
+    if total > 16 << 20 {
+        return Err("the selected font exceeds 16 MiB".into());
+    }
+    // OpenType table directory search fields.
+    let selector = 15 - count.leading_zeros() as u16;
+    let range = (1u16 << selector) * 16;
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&face.table_directory.sfnt_version().to_be_bytes());
+    for value in [count, range, selector, count * 16 - range] {
+        out.extend_from_slice(&value.to_be_bytes());
+    }
+    let mut offset = header;
+    let mut head = None;
+    for (tag, checksum, data) in &tables {
+        if *tag == Tag::new(b"head") {
+            head = Some(offset);
+        }
+        out.extend_from_slice(&tag.to_be_bytes());
+        out.extend_from_slice(&checksum.to_be_bytes());
+        out.extend_from_slice(&u32::try_from(offset).map_err(|_| "font table offset")?.to_be_bytes());
+        out.extend_from_slice(&u32::try_from(data.len()).map_err(|_| "font table length")?.to_be_bytes());
+        offset += padded(data.len());
+    }
+    for (_, _, data) in &tables {
+        out.extend_from_slice(data);
+        out.resize(padded(out.len()), 0);
+    }
+    // The whole-font checksum, with the adjustment itself counted as zero (OpenType `head`).
+    if let Some(at) = head.map(|h| h + 8).filter(|at| at + 4 <= out.len()) {
+        out[at..at + 4].fill(0);
+        let sum = out.chunks(4).fold(0u32, |sum, w| sum.wrapping_add(u32::from_be_bytes([w[0], w[1], w[2], w[3]])));
+        out[at..at + 4].copy_from_slice(&0xB1B0_AFBAu32.wrapping_sub(sum).to_be_bytes());
+    }
+    Ok(std::borrow::Cow::Owned(out))
+}
+
+/// A font collection (`ttcf` 1.0) of standalone fonts, each table directory addressing its
+/// tables from the start of the collection. Builds collection fixtures from bundled faces.
+#[doc(hidden)]
+pub fn join_collection(fonts: &[&[u8]]) -> Vec<u8> {
+    let word = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let mut out = b"ttcf".to_vec();
+    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    out.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
+    let offsets = out.len();
+    out.resize(offsets + 4 * fonts.len(), 0);
+    for (i, font) in fonts.iter().enumerate() {
+        out.resize(out.len().div_ceil(4) * 4, 0);
+        let start = out.len();
+        out[offsets + 4 * i..offsets + 4 * i + 4].copy_from_slice(&(start as u32).to_be_bytes());
+        out.extend_from_slice(font);
+        for record in 0..usize::from(u16::from_be_bytes([font[4], font[5]])) {
+            let at = start + 12 + 16 * record + 8;
+            let moved = word(&out, at) + start as u32;
+            out[at..at + 4].copy_from_slice(&moved.to_be_bytes());
+        }
+    }
+    out
 }
 
 /// Name-table text one policy check reads in all.
@@ -104,8 +207,20 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
     if (font.glyf().is_err() && font.cff().is_err()) || font.head().is_err() || font.hhea().is_err() || font.hmtx().is_err() {
         return Err("the selected font has no usable TrueType/CFF outlines and metrics".into());
     }
-    if font.os2().is_ok_and(|t| t.fs_type() & (0x0002 | 0x0004 | 0x0200) != 0) {
-        return Err("this font's embedding permissions prohibit editable outline embedding".into());
+    if let Ok(os2) = font.os2() {
+        let fs_type = os2.fs_type();
+        let refused = if fs_type & 0x0200 != 0 {
+            Some("bitmap embedding only")
+        } else if fs_type & 0x0002 != 0 {
+            Some("restricted licence")
+        } else if fs_type & 0x0004 != 0 {
+            Some("preview and print only")
+        } else {
+            None
+        };
+        if let Some(reason) = refused {
+            return Err(format!("this font's embedding permissions prohibit editable outline embedding (OS/2 fsType {fs_type:#06x}: {reason})"));
+        }
     }
     let m = font.metrics(Size::unscaled(), LocationRef::default());
     if m.units_per_em == 0 || font.charmap().mappings().next().is_none() {
@@ -344,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn licence_policy_reads_name_records_one_at_a_time() {
+    fn name_policy_reads_name_records_one_at_a_time() {
         use skrifa::string::StringId;
         let bytes = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
         assert!(validate_document_input(bytes).is_ok(), "an OFL font passes");
@@ -352,6 +467,97 @@ mod tests {
         assert_eq!(any_name_record(&face, &[StringId::LICENSE_DESCRIPTION], |t| t.contains("SIL Open Font")), Some(true));
         assert_eq!(any_name_record(&face, &[StringId::LICENSE_DESCRIPTION], |_| false), Some(false));
         assert_eq!(any_name_record(&face, &[], |_| true), Some(false), "no ids, no records");
+    }
+
+    /// The offset of table `tag` in a standalone font.
+    fn table_offset(bytes: &[u8], tag: &[u8; 4]) -> usize {
+        let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        (0..tables)
+            .map(|i| 12 + 16 * i)
+            .find(|r| &bytes[*r..*r + 4] == tag)
+            .map(|r| u32::from_be_bytes([bytes[r + 8], bytes[r + 9], bytes[r + 10], bytes[r + 11]]) as usize)
+            .unwrap()
+    }
+
+    fn with_fs_type(bytes: &[u8], fs_type: u16) -> Vec<u8> {
+        let mut font = bytes.to_vec();
+        let os2 = table_offset(&font, b"OS/2");
+        font[os2 + 8..os2 + 10].copy_from_slice(&fs_type.to_be_bytes());
+        font
+    }
+
+    /// The font without a licence description or URL: its name IDs 13 and 14 become unused IDs,
+    /// as in a proprietary font that declares no licence in its name table.
+    fn without_licence(bytes: &[u8]) -> Vec<u8> {
+        let mut font = bytes.to_vec();
+        let name = table_offset(&font, b"name");
+        let count = usize::from(u16::from_be_bytes([font[name + 2], font[name + 3]]));
+        for i in 0..count {
+            let id = name + 6 + 12 * i + 6;
+            if matches!(u16::from_be_bytes([font[id], font[id + 1]]), 13 | 14) {
+                font[id..id + 2].copy_from_slice(&300u16.to_be_bytes());
+            }
+        }
+        font
+    }
+
+    #[test]
+    fn document_fonts_follow_their_own_embedding_permissions_not_a_licence_name() {
+        use skrifa::string::StringId;
+        let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+        let plain = without_licence(inter);
+        assert!(FontRef::new(&plain).unwrap().localized_strings(StringId::LICENSE_DESCRIPTION).next().is_none());
+        // Installable, editable, and either without subsetting: the full program is embedded anyway.
+        for fs_type in [0x0000, 0x0008, 0x0100, 0x0108] {
+            assert!(validate_document_input(&with_fs_type(&plain, fs_type)).is_ok(), "{fs_type:#06x}");
+        }
+        for (fs_type, reason) in [(0x0002, "restricted licence"), (0x0004, "preview and print only"), (0x0208, "bitmap embedding only")] {
+            let err = validate_document_input(&with_fs_type(&plain, fs_type)).unwrap_err();
+            assert!(err.contains("embedding permissions") && err.contains(reason), "{fs_type:#06x}: {err}");
+            let mut doc = Document::new_empty();
+            assert!(embed(&mut doc, &mut Dict::new(), &with_fs_type(&plain, fs_type), "Inter").is_err());
+        }
+        let mut doc = Document::new_empty();
+        let mut fonts = Dict::new();
+        let name = embed(&mut doc, &mut fonts, &with_fs_type(&plain, 0x0008), "Inter").unwrap();
+        assert!(fonts.contains(name.as_bytes()));
+    }
+
+    #[test]
+    fn a_collection_face_is_copied_out_as_a_standalone_font() {
+        let regular = include_bytes!("../../../assets/fonts/Inter-Regular.ttf").as_slice();
+        let medium = include_bytes!("../../../assets/fonts/Inter-Medium.ttf").as_slice();
+        let pair = join_collection(&[regular, medium]);
+        assert_eq!(collection_len(&pair), Some(2));
+        assert_eq!(collection_len(regular), None);
+        assert!(matches!(standalone_face(regular, 0), Ok(std::borrow::Cow::Borrowed(b)) if b == regular));
+        assert!(standalone_face(regular, 1).is_err(), "a standalone file has face 0 only");
+        assert!(standalone_face(&pair, 2).unwrap_err().contains("no face 2"));
+        assert!(validate(&pair).is_err(), "a collection itself is never a PDF font program");
+        for (index, source) in [(0, regular), (1, medium)] {
+            let face = standalone_face(&pair, index).unwrap().into_owned();
+            assert_eq!(names(&face).unwrap(), names(source).unwrap());
+            validate_document_input(&face).unwrap();
+            let (copy, original) = (FontRef::new(&face).unwrap(), FontRef::new(source).unwrap());
+            for record in original.table_directory.table_records().iter().filter(|r| r.tag() != skrifa::Tag::new(b"DSIG")) {
+                let tag = record.tag();
+                let (a, b) = (copy.table_data(tag).unwrap(), original.table_data(tag).unwrap());
+                if tag == skrifa::Tag::new(b"head") {
+                    // Only checkSumAdjustment (bytes 8..12) is computed again.
+                    assert_eq!(a.as_bytes()[..8], b.as_bytes()[..8]);
+                    assert_eq!(a.as_bytes()[12..], b.as_bytes()[12..]);
+                } else {
+                    assert_eq!(a.as_bytes(), b.as_bytes(), "{tag}");
+                }
+            }
+            let sum = face.chunks(4).fold(0u32, |s, w| s.wrapping_add(u32::from_be_bytes([w[0], w[1], w[2], w[3]])));
+            assert_eq!(sum, 0xB1B0_AFBA, "the whole-font checksum of face {index}");
+            let mut doc = Document::new_empty();
+            let mut fonts = Dict::new();
+            let name = embed(&mut doc, &mut fonts, &face, "Inter").unwrap();
+            let font = doc.dict(fonts.get(name.as_bytes()).unwrap()).unwrap();
+            assert_eq!(crate::pdf::embedded_sfnt(&doc, &font).unwrap(), face, "the embedded program is the standalone face");
+        }
     }
 
     #[test]

@@ -41,10 +41,13 @@ multi-row paragraphs retain their existing wrap width. Retyping uses a preview w
 that added item's old drawing removed, so deleted draft characters do not show underneath.
 
 A subset font contains only some of the original face's glyphs. A new character cannot be
-reconstructed from a glyph the PDF does not contain. **Load font…** imports an openly licensed,
-embeddable standalone `.ttf` or `.otf` face. **Installed fonts…** discovers eligible user-installed
-faces on request, off the UI thread; the document-font menu selects resources already on the
-page. Select **Keep source fonts** to preserve each run's original face. A matching full face
+reconstructed from a glyph the PDF does not contain. **Load font…** imports a `.ttf` or `.otf`
+face, or the first face of a `.ttc` collection, whose own embedding permissions (OS/2 `fsType`)
+allow editable embedding: installable and editable faces load, restricted-licence,
+preview-and-print and bitmap-only faces are refused. **Installed fonts…** discovers eligible
+installed faces on request, off the UI thread, including the operating system's own fonts (on
+macOS `/System/Library/Fonts`) and each face of a collection; the document-font menu selects
+resources already on the page. Select **Keep source fonts** to preserve each run's original face. A matching full face
 completes its subsets automatically, including new Chinese characters. When the PDF itself embeds
 the complete program of a paragraph's font (not a subset) and its licence allows editable
 embedding, a character the font's encoding can't show is drawn with that same program. A

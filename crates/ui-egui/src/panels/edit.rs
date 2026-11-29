@@ -304,9 +304,9 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             }
             Some(FontChoice::Load) => app.pick_files(crate::files::FilePurpose::TextFont { page: ed.page }, false),
             #[cfg(not(target_arch = "wasm32"))]
-            Some(FontChoice::Installed(path)) => app.use_paths(crate::files::FilePurpose::TextFont { page: ed.page }, &[path]),
+            Some(FontChoice::Installed(path, face)) => app.use_font_file(ed.page, path, face),
             #[cfg(target_arch = "wasm32")]
-            Some(FontChoice::Installed(_)) => {}
+            Some(FontChoice::Installed(..)) => {}
             None => {}
         }
         if changed {

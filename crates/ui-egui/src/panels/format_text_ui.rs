@@ -28,8 +28,8 @@ pub(crate) enum FontChoice {
     Family(FontFamily),
     /// Load font…: pick a font file.
     Load,
-    /// A font file installed on this computer.
-    Installed(std::path::PathBuf),
+    /// A font file installed on this computer, and the face's number when it is a collection.
+    Installed(std::path::PathBuf, Option<u32>),
 }
 
 /// What the font list offers and shows.
@@ -183,7 +183,7 @@ pub(crate) fn panel(
                         let reload = ui.button(tl!("Reload")).clicked();
                         match crate::files::installed_font_files(ui.ctx(), reload) {
                             Some(list) if list.is_empty() => {
-                                ui.label(tl!("No openly licensed document fonts found. Load a font file."));
+                                ui.label(tl!("No embeddable document fonts found. Load a font file."));
                             }
                             Some(list) => {
                                 let search_id = ui.scope_id().with("installed-font-search");
@@ -213,7 +213,7 @@ pub(crate) fn panel(
                                 }
 
                                 if families.is_empty() {
-                                    ui.label(tl!("No openly licensed document fonts found. Load a font file."));
+                                    ui.label(tl!("No embeddable document fonts found. Load a font file."));
                                 } else {
                                     egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
                                         for (family, faces) in families {
@@ -222,7 +222,7 @@ pub(crate) fn panel(
                                                     let label =
                                                         if font.face != font.family && !font.face.is_empty() { font.face.as_str() } else { family };
                                                     if ui.button(label).clicked() {
-                                                        out.font = Some(FontChoice::Installed(font.path.clone()));
+                                                        out.font = Some(FontChoice::Installed(font.path.clone(), font.index));
                                                         ui.close();
                                                     }
                                                 }
@@ -237,7 +237,7 @@ pub(crate) fn panel(
                                                             .filter(|s| !s.is_empty())
                                                             .unwrap_or(&font.face);
                                                         if ui.button(label).clicked() {
-                                                            out.font = Some(FontChoice::Installed(font.path.clone()));
+                                                            out.font = Some(FontChoice::Installed(font.path.clone(), font.index));
                                                             ui.close();
                                                         }
                                                     }

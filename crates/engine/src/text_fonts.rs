@@ -4,15 +4,36 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug)]
 pub struct FontFile {
     pub path: PathBuf,
+    /// The face's number in a font collection (`.ttc`), from 0; `None` for a standalone file.
+    pub index: Option<u32>,
     pub family: String,
     pub face: String,
 }
 
-/// Standard user-installed font folders; discovery is performed only on request.
+/// The standalone program of a font file's face `index` (see
+/// [`pdfcraft_fonts::embedding::standalone_face`]). `None` is face 0: a standalone file stays
+/// as it is and a collection gives its first face.
+pub fn face_bytes(bytes: Vec<u8>, index: Option<u32>) -> Result<Vec<u8>, String> {
+    let copied = match pdfcraft_fonts::embedding::standalone_face(&bytes, index.unwrap_or(0))? {
+        std::borrow::Cow::Owned(face) => Some(face),
+        std::borrow::Cow::Borrowed(_) => None,
+    };
+    Ok(copied.unwrap_or(bytes))
+}
+
+/// Whether the bytes are a font collection (`.ttc`), whose faces are loaded one at a time.
+pub fn is_collection(bytes: &[u8]) -> bool {
+    pdfcraft_fonts::embedding::collection_len(bytes).is_some()
+}
+
+/// Standard font folders; discovery is performed only on request. On macOS this includes the
+/// fonts that come with the system (`/System/Library/Fonts` and its `Supplemental` folder,
+/// where Times New Roman, Arial, Georgia and Helvetica are). The scan reads the last folder
+/// first, so the user's own fonts come before the system's.
 pub fn installed_directories() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if cfg!(target_os = "macos") {
-        let mut dirs = vec![PathBuf::from("/Library/Fonts")];
+        let mut dirs = vec![PathBuf::from("/System/Library/Fonts"), PathBuf::from("/Library/Fonts")];
         if let Some(home) = home {
             dirs.push(home.join("Library/Fonts"));
         }
@@ -33,16 +54,19 @@ pub fn installed_directories() -> Vec<PathBuf> {
 }
 
 /// Bounded scan with resolved roots and no descendant symlinks.
-/// Only standalone, openly licensed, embeddable faces are listed.
-/// The caller controls roots (automation resolves confinement before calling this).
+/// Faces whose own embedding permissions allow editable embedding are listed, one entry per
+/// face of a collection. The budget holds the macOS system fonts (about 160 MiB of eligible
+/// files). The caller controls roots (automation resolves confinement before calling this).
 pub fn discover(roots: &[PathBuf]) -> Vec<FontFile> {
-    discover_budgeted(roots, 64u64 << 20)
+    discover_budgeted(roots, 256u64 << 20)
 }
 
 /// Bounded scan with resolved roots and no descendant symlinks. `budget` caps the total
-/// size of the fonts listed: a rejected file (unreadable, not openly licensed, a duplicate)
+/// size of the font files listed: a rejected file (unreadable, not embeddable, a duplicate)
 /// does not spend it. Every file read
 /// counts against four times the budget, so a folder of unusable fonts cannot stall the scan.
+/// Faces whose family name starts with a dot are the system's own interface faces and are
+/// never listed.
 pub fn discover_budgeted(roots: &[PathBuf], mut budget: u64) -> Vec<FontFile> {
     use std::io::Read;
     // User font directories themselves are often links. Resolve only the explicitly
@@ -80,19 +104,30 @@ pub fn discover_budgeted(roots: &[PathBuf], mut budget: u64) -> Vec<FontFile> {
             if read.is_err() || bytes.len() != meta.len() as usize {
                 continue;
             }
-            if pdfcraft_fonts::embedding::validate_document_input(&bytes).is_err() {
-                continue;
-            }
-            if let Ok((family, face)) = pdfcraft_fonts::embedding::names(&bytes) {
-                let key = font_content_key(&bytes);
-                if seen_face_content.insert((face.clone(), key)) {
-                    budget = budget.saturating_sub(meta.len());
-                    files.push(FontFile { path, family, face });
+            let indices: Vec<Option<u32>> = match pdfcraft_fonts::embedding::collection_len(&bytes) {
+                None => vec![None],
+                Some(faces) => (0..faces.min(pdfcraft_fonts::embedding::MAX_COLLECTION_FACES)).map(Some).collect(),
+            };
+            let mut listed = false;
+            for index in indices {
+                let Ok(program) = pdfcraft_fonts::embedding::standalone_face(&bytes, index.unwrap_or(0)) else { continue };
+                if pdfcraft_fonts::embedding::validate_document_input(&program).is_err() {
+                    continue;
                 }
+                if let Ok((family, face)) = pdfcraft_fonts::embedding::names(&program)
+                    && !family.starts_with('.')
+                    && seen_face_content.insert((face.clone(), font_content_key(&program)))
+                {
+                    listed = true;
+                    files.push(FontFile { path: path.clone(), index, family, face });
+                }
+            }
+            if listed {
+                budget = budget.saturating_sub(meta.len());
             }
         }
     }
-    files.sort_by(|a, b| a.face.cmp(&b.face).then(a.path.cmp(&b.path)));
+    files.sort_by(|a, b| a.face.cmp(&b.face).then(a.path.cmp(&b.path)).then(a.index.cmp(&b.index)));
     files
 }
 
@@ -103,7 +138,7 @@ fn font_content_key(bytes: &[u8]) -> (usize, u64) {
     (bytes.len(), h.finish())
 }
 fn font_extension(path: &Path) -> bool {
-    path.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
+    path.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| ["ttf", "otf", "ttc"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 #[cfg(test)]
@@ -152,6 +187,62 @@ mod tests {
     fn test_installed_directories() {
         let dirs = installed_directories();
         assert!(!dirs.is_empty());
+        if cfg!(target_os = "macos") {
+            assert_eq!(dirs.first().unwrap(), Path::new("/System/Library/Fonts"), "system fonts are listed, after the user's");
+        }
+    }
+
+    /// The font with every family name (name ID 1) starting with a dot, as the system's own
+    /// interface faces do (".Keyboard", ".LastResort").
+    fn hidden_family(bytes: &[u8]) -> Vec<u8> {
+        let mut font = bytes.to_vec();
+        let u16_at = |b: &[u8], at: usize| usize::from(u16::from_be_bytes([b[at], b[at + 1]]));
+        let tables = u16_at(&font, 4);
+        let name = (0..tables)
+            .map(|i| 12 + 16 * i)
+            .find(|r| &font[*r..*r + 4] == b"name")
+            .map(|r| u32::from_be_bytes([font[r + 8], font[r + 9], font[r + 10], font[r + 11]]) as usize)
+            .unwrap();
+        let storage = name + u16_at(&font, name + 4);
+        for i in 0..u16_at(&font, name + 2) {
+            let r = name + 6 + 12 * i;
+            let (platform, id, len, at) = (u16_at(&font, r), u16_at(&font, r + 6), u16_at(&font, r + 8), storage + u16_at(&font, r + 10));
+            if id == 1 && len > 1 {
+                if platform == 1 {
+                    font[at] = b'.';
+                } else {
+                    font[at..at + 2].copy_from_slice(&[0, b'.']);
+                }
+            }
+        }
+        font
+    }
+
+    #[test]
+    fn collection_faces_are_listed_one_by_one_and_hidden_interface_faces_never() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-font-collection-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let fonts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        let regular = std::fs::read(fonts.join("Inter-Regular.ttf")).unwrap();
+        let medium = std::fs::read(fonts.join("Inter-Medium.ttf")).unwrap();
+        let pair = pdfcraft_fonts::embedding::join_collection(&[&regular, &medium]);
+        std::fs::write(root.join("Pair.ttc"), &pair).unwrap();
+        let hidden = hidden_family(&medium);
+        assert!(pdfcraft_fonts::embedding::names(&hidden).unwrap().0.starts_with('.'));
+        std::fs::write(root.join("Hidden.ttf"), hidden).unwrap();
+        let found = discover(std::slice::from_ref(&root));
+        let _ = std::fs::remove_dir_all(&root);
+        let listed: Vec<_> = found.iter().map(|f| (f.face.as_str(), f.index, f.path.file_name().unwrap().to_str().unwrap())).collect();
+        assert_eq!(listed, [("Inter-Medium", Some(1), "Pair.ttc"), ("Inter-Regular", Some(0), "Pair.ttc")]);
+
+        assert!(is_collection(&pair) && !is_collection(&regular));
+        let face = face_bytes(pair.clone(), Some(1)).unwrap();
+        assert_eq!(pdfcraft_fonts::embedding::names(&face).unwrap().1, "Inter-Medium");
+        assert_eq!(pdfcraft_fonts::embedding::names(&face_bytes(pair.clone(), None).unwrap()).unwrap().1, "Inter-Regular", "face 0 by default");
+        assert_eq!(face_bytes(regular.clone(), None).unwrap(), regular, "a standalone file stays as it is");
+        assert!(face_bytes(regular, Some(1)).is_err());
+        assert!(face_bytes(pair, Some(2)).is_err());
     }
 
     #[test]
@@ -160,6 +251,8 @@ mod tests {
         assert!(font_extension(Path::new("Noto.otf")));
         assert!(font_extension(Path::new("CUSTOM.TTF")));
         assert!(font_extension(Path::new("ROBOTO.OTF")));
+        assert!(font_extension(Path::new("Helvetica.ttc")));
+        assert!(font_extension(Path::new("CAMBRIA.TTC")));
         assert!(!font_extension(Path::new("document.pdf")));
         assert!(!font_extension(Path::new("font.woff")));
         assert!(!font_extension(Path::new("font.woff2")));
