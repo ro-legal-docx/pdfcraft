@@ -366,7 +366,7 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
         }
         problems = true;
     }
-    if revocation == DssRevocation::Incomplete {
+    if matches!(revocation, DssRevocation::Incomplete | DssRevocation::RevokedLater) {
         if !problems {
             info.status = Status::Unknown;
         }
@@ -501,6 +501,9 @@ enum DssRevocation {
     Incomplete,
     /// All of the evidence was read, and none of it revokes it.
     NotRevoked,
+    /// The evidence revokes it from a time after the signing time, and that signing time is
+    /// only the signer's claim: the signature may have been made after the revocation.
+    RevokedLater,
 }
 
 /// Check the revocation evidence in the catalog's `/DSS` and in the signer's own archive
@@ -516,7 +519,14 @@ fn check_dss_revocation(
     info: &mut SignatureInfo,
 ) -> DssRevocation {
     use crate::revocation::{CertificateList, OcspResponse, RevocationStatus};
-    let (Some(signer), Some(at)) = (signer, *at) else { return DssRevocation::NotRevoked };
+    let Some(signer) = signer else { return DssRevocation::NotRevoked };
+    let Some(at) = *at else {
+        info.details.push(Detail::of(
+            "The signer's certificate was not checked for revocation ({}).",
+            Fill::Reason("the signature has no signing time".into()),
+        ));
+        return DssRevocation::NotRevoked;
+    };
     let dss = doc
         .root()
         .and_then(|root| doc.get(root).as_dict().and_then(|c| c.get(b"DSS").cloned()))
@@ -526,6 +536,7 @@ fn check_dss_revocation(
     // A verified revocation wins; "good" from any covering evidence is reported, but never
     // contradicts a revocation.
     let mut revoked = None;
+    let mut later: Option<Time> = None;
     let mut covered = false;
     let mut sources = Vec::new();
     let mut cut = archive.cut;
@@ -539,6 +550,7 @@ fn check_dss_revocation(
                 revoked = Some(at);
                 break;
             }
+            RevocationStatus::RevokedLater { at } => later = Some(later.map_or(at, |l| l.min(at))),
             RevocationStatus::Good => covered = true,
             RevocationStatus::Unknown => {}
         }
@@ -555,6 +567,7 @@ fn check_dss_revocation(
                     revoked = Some(at);
                     break;
                 }
+                RevocationStatus::RevokedLater { at } => later = Some(later.map_or(at, |l| l.min(at))),
                 RevocationStatus::Good => covered = true,
                 RevocationStatus::Unknown => {}
             }
@@ -576,6 +589,22 @@ fn check_dss_revocation(
                 Fill::Reason("the document holds more revocation evidence than PdfCraft reads".into()),
             ));
             DssRevocation::Incomplete
+        }
+        // Revoked, but from after the signing time. With a trusted timestamp the signature is
+        // proven older than the revocation; with only the signer's clock it is not.
+        None if later.is_some() && info.timestamp_time.is_some() => {
+            info.details.push(Detail::of(
+                "The signer's certificate was revoked after the trusted signing time ({}), so the revocation does not affect this signature.",
+                Fill::Value(later.map(|t| t.to_string()).unwrap_or_default()),
+            ));
+            DssRevocation::NotRevoked
+        }
+        None if later.is_some() => {
+            info.details.push(Detail::of(
+                "The signer's certificate was revoked after the signing time the signer claims ({}); only a trusted timestamp would prove the signature was made before the revocation.",
+                Fill::Value(later.map(|t| t.to_string()).unwrap_or_default()),
+            ));
+            DssRevocation::RevokedLater
         }
         None if covered => {
             info.details

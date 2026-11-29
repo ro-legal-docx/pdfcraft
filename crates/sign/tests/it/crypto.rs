@@ -350,7 +350,8 @@ fn ocsp(issuer: &pkcs12::DigitalId, status: RevocationStatus, this: Time, next: 
     // unknown [2] IMPLICIT; nextUpdate [0] EXPLICIT GeneralizedTime.
     let status = match status {
         RevocationStatus::Good => der::tlv(tag::ctx_prim(0), &[]),
-        RevocationStatus::Revoked { at } => der::tlv(tag::ctx(1), &at.encode()),
+        // On the wire a revocation is a revocation; "later" is only how a reader answers.
+        RevocationStatus::Revoked { at } | RevocationStatus::RevokedLater { at } => der::tlv(tag::ctx(1), &at.encode()),
         RevocationStatus::Unknown => der::tlv(tag::ctx_prim(2), &[]),
     };
     let single = der::seq(&[&cert_id, &status, &this.encode(), &der::tlv(tag::ctx(0), &next.encode())]);
@@ -393,9 +394,24 @@ fn crls_verify_and_report_revocation() {
         revoked.check(issuer, issuer, at),
         RevocationStatus::Revoked { at: Time { year: 2026, month: 6, day: 1, hour: 8, minute: 0, second: 0 } }
     );
-    // Outside the validity window: unknown.
+    // Lapsed before the time asked about: unknown.
     let later = Time { year: 2026, month: 8, day: 1, hour: 0, minute: 0, second: 0 };
     assert_eq!(clean.check(issuer, issuer, later), RevocationStatus::Unknown);
+    // Issued after the time asked about (validation data added later): a revocation dated
+    // before that time still counts, one dated after it is reported as later, and a clean
+    // list is good while the certificate has not expired.
+    let june = |day| Time { year: 2026, month: 6, day, hour: 8, minute: 0, second: 0 };
+    assert_eq!(revoked.check(issuer, issuer, june(10)), RevocationStatus::Revoked { at: june(1) });
+    assert_eq!(
+        revoked.check(issuer, issuer, Time { year: 2026, month: 5, day: 20, hour: 0, minute: 0, second: 0 }),
+        RevocationStatus::RevokedLater { at: june(1) }
+    );
+    // The test certificate is valid from October 2026: a clean list issued in June 2026 says
+    // nothing sure about it, one issued within its validity does.
+    assert_eq!(clean.check(issuer, issuer, june(10)), RevocationStatus::Unknown);
+    let y27 = |month, day| Time { year: 2027, month, day, hour: 12, minute: 0, second: 0 };
+    let clean_2027 = CertificateList::parse(&crl(&id, None, y27(6, 15), y27(7, 15))).unwrap();
+    assert_eq!(clean_2027.check(issuer, issuer, y27(6, 10)), RevocationStatus::Good);
     // A tampered CRL does not verify: unknown, never a false "good".
     let mut tampered = crl(&id, None, this, next);
     let t = tampered.windows(4).position(|w| w == &[0x6F, 0x6B, 0x00, 0x00][..]).unwrap_or(20);
@@ -462,9 +478,20 @@ fn ocsp_responses_verify_and_match_the_certificate() {
         revoked.check(issuer, issuer, at),
         RevocationStatus::Revoked { at: Time { year: 2026, month: 6, day: 2, hour: 9, minute: 0, second: 0 } }
     );
-    // Outside the window: unknown.
+    // Lapsed before the time asked about: unknown.
     let later = Time { year: 2026, month: 8, day: 1, hour: 0, minute: 0, second: 0 };
     assert_eq!(good.check(issuer, issuer, later), RevocationStatus::Unknown);
+    // A response issued after the time asked about: the same rule as for a CRL.
+    let nine = |day| Time { year: 2026, month: 6, day, hour: 9, minute: 0, second: 0 };
+    assert_eq!(revoked.check(issuer, issuer, nine(10)), RevocationStatus::Revoked { at: nine(2) });
+    assert_eq!(
+        revoked.check(issuer, issuer, Time { year: 2026, month: 5, day: 20, hour: 0, minute: 0, second: 0 }),
+        RevocationStatus::RevokedLater { at: nine(2) }
+    );
+    assert_eq!(good.check(issuer, issuer, nine(10)), RevocationStatus::Unknown);
+    let y27 = |month, day| Time { year: 2027, month, day, hour: 12, minute: 0, second: 0 };
+    let good_2027 = OcspResponse::parse(&ocsp(&id, RevocationStatus::Good, y27(6, 15), y27(7, 15))).unwrap();
+    assert_eq!(good_2027.check(issuer, issuer, y27(6, 10)), RevocationStatus::Good);
     // Signed by a different key than the named responder: unknown.
     let other = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
     let wrong_key = OcspResponse::parse(&ocsp(&other, RevocationStatus::Good, this, next)).unwrap();

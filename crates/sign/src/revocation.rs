@@ -23,6 +23,9 @@ pub enum RevocationStatus {
     Good,
     /// The evidence covers the certificate and revokes it.
     Revoked { at: Time },
+    /// Evidence issued after the time asked about revokes the certificate, from a time after
+    /// it: at the time asked about it was not yet revoked, if that time can be believed.
+    RevokedLater { at: Time },
     /// The evidence does not cover the certificate, is outside its window, or could not be
     /// verified.
     Unknown,
@@ -42,6 +45,30 @@ fn strip(b: &[u8]) -> &[u8] {
 
 fn valid_in_window(this: Time, next: Option<Time>, at: Time) -> bool {
     at >= this && next.is_none_or(|n| at <= n)
+}
+
+/// What verified evidence issued at `this` (current until `next`) says about `cert` at `at`,
+/// given what it reports: `revoked` is when it was revoked, if it is.
+///
+/// Evidence current at `at` is taken as it stands. Evidence issued after `at` (validation data
+/// added to a document later, as for long-term validation) still proves a revocation dated at
+/// or before `at`, and, while the certificate had not expired (a CRL may drop expired
+/// certificates), that it was not revoked up to then. A revocation dated after `at` is its own
+/// answer: whether it matters depends on whether `at` is proven or only claimed. Evidence that
+/// had lapsed before `at` proves nothing.
+fn status_at(this: Time, next: Option<Time>, at: Time, revoked: Option<Time>, cert: &Certificate) -> RevocationStatus {
+    if valid_in_window(this, next, at) {
+        return revoked.map_or(RevocationStatus::Good, |t| RevocationStatus::Revoked { at: t });
+    }
+    if at >= this {
+        return RevocationStatus::Unknown;
+    }
+    match revoked {
+        Some(t) if t <= at => RevocationStatus::Revoked { at: t },
+        Some(t) => RevocationStatus::RevokedLater { at: t },
+        None if cert.valid_at(this) => RevocationStatus::Good,
+        None => RevocationStatus::Unknown,
+    }
 }
 
 /// Verify `signature` over the raw `signed` bytes with `key`, where the signature's algorithm
@@ -120,8 +147,9 @@ impl CertificateList {
         })
     }
 
-    /// Check `cert` against this CRL at `at`. The CRL must be issued by `cert`'s issuer, its
-    /// signature must verify with the issuer's key, and `at` must fall inside its window.
+    /// Check `cert` against this CRL at `at`. The CRL must be issued by `cert`'s issuer and its
+    /// signature must verify with the issuer's key; what it then proves about `at` depends on
+    /// when it was issued (`status_at`).
     pub fn check(&self, cert: &Certificate, issuer: &Certificate, at: Time) -> RevocationStatus {
         if self.issuer_raw != issuer.subject.raw || issuer.subject.raw != cert.issuer.raw {
             return RevocationStatus::Unknown;
@@ -129,13 +157,8 @@ impl CertificateList {
         if !verify_signature(&self.tbs, &self.sig_alg, &self.signature, &issuer.public_key) {
             return RevocationStatus::Unknown;
         }
-        if !valid_in_window(self.this_update, self.next_update, at) {
-            return RevocationStatus::Unknown;
-        }
-        match self.revoked.iter().find(|(serial, _)| strip(serial) == strip(&cert.serial)) {
-            Some((_, t)) => RevocationStatus::Revoked { at: *t },
-            None => RevocationStatus::Good,
-        }
+        let revoked = self.revoked.iter().find(|(serial, _)| strip(serial) == strip(&cert.serial)).map(|(_, t)| *t);
+        status_at(self.this_update, self.next_update, at, revoked, cert)
     }
 }
 
@@ -362,14 +385,41 @@ impl OcspResponse {
             name_hash == r.cert_id.issuer_name_hash && key_hash == r.cert_id.issuer_key_hash && strip(&r.cert_id.serial) == strip(&cert.serial)
         });
         let Some(single) = single else { return RevocationStatus::Unknown };
-        if !valid_in_window(single.this_update, single.next_update, at) {
-            return RevocationStatus::Unknown;
-        }
         match single.status {
-            CertStatus::Good => RevocationStatus::Good,
-            CertStatus::Revoked(at) => RevocationStatus::Revoked { at },
+            CertStatus::Good => status_at(single.this_update, single.next_update, at, None, cert),
+            CertStatus::Revoked(when) => status_at(single.this_update, single.next_update, at, Some(when), cert),
             CertStatus::Unknown => RevocationStatus::Unknown,
         }
+    }
+}
+
+#[cfg(test)]
+mod status_at_tests {
+    use super::*;
+
+    fn day(d: u32) -> Time {
+        Time { year: 2026, month: 6, day: d, hour: 12, minute: 0, second: 0 }
+    }
+
+    #[test]
+    fn evidence_issued_after_the_asked_time_proves_an_earlier_revocation_and_flags_a_later_one() {
+        let mut cert = crate::pkcs12::open(include_bytes!("../tests/data/ec-p256.p12"), "test").unwrap().certificate;
+        (cert.not_before, cert.not_after) = (day(1), day(28));
+        // Current at the asked time: taken as it stands.
+        assert_eq!(status_at(day(5), Some(day(12)), day(10), None, &cert), RevocationStatus::Good);
+        assert_eq!(status_at(day(5), Some(day(12)), day(10), Some(day(4)), &cert), RevocationStatus::Revoked { at: day(4) });
+        // Issued after it: an earlier (or same-moment) revocation still counts …
+        assert_eq!(status_at(day(15), Some(day(16)), day(10), Some(day(8)), &cert), RevocationStatus::Revoked { at: day(8) });
+        assert_eq!(status_at(day(15), None, day(10), Some(day(10)), &cert), RevocationStatus::Revoked { at: day(10) });
+        // … a later one is reported as later, never as good …
+        assert_eq!(status_at(day(15), Some(day(16)), day(10), Some(day(12)), &cert), RevocationStatus::RevokedLater { at: day(12) });
+        // … and a clean list is good only while the certificate had not expired.
+        assert_eq!(status_at(day(15), Some(day(16)), day(10), None, &cert), RevocationStatus::Good);
+        cert.not_after = day(14);
+        assert_eq!(status_at(day(15), Some(day(16)), day(10), None, &cert), RevocationStatus::Unknown);
+        // Evidence that had lapsed before the asked time proves nothing, revoked or not.
+        assert_eq!(status_at(day(2), Some(day(3)), day(10), None, &cert), RevocationStatus::Unknown);
+        assert_eq!(status_at(day(2), Some(day(3)), day(10), Some(day(2)), &cert), RevocationStatus::Unknown);
     }
 }
 
