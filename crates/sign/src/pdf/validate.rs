@@ -20,6 +20,8 @@ struct VerifiedSignature<'a> {
     embedded: &'a [Certificate],
     cms_time: Option<Time>,
     unverified_time: Option<Time>,
+    /// Revocation evidence the signer archived in its own signed attributes.
+    archive: crate::cms::RevocationArchive,
 }
 
 /// Most signature fields whose locks are compared for a signature that is not listed under any of
@@ -241,7 +243,14 @@ pub(super) fn validate_into(doc: &Document, bytes: &[u8], trust: &TrustStore, v:
     }
     finish_validation(
         SignatureValidation { doc, bytes, trust, info, cache },
-        VerifiedSignature { covered, certificate: cert, embedded: &sd.certificates, cms_time: s.signing_time, unverified_time },
+        VerifiedSignature {
+            covered,
+            certificate: cert,
+            embedded: &sd.certificates,
+            cms_time: s.signing_time,
+            unverified_time,
+            archive: s.signed_attrs.as_deref().map(crate::cms::revocation_archive).unwrap_or_default(),
+        },
     );
 }
 
@@ -249,7 +258,7 @@ pub(super) fn validate_into(doc: &Document, bytes: &[u8], trust: &TrustStore, v:
 /// against the certificate's validity, and what later revisions changed.
 fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignature<'_>) {
     let SignatureValidation { doc, bytes, trust, info, cache } = context;
-    let VerifiedSignature { covered, certificate: cert, embedded, cms_time, unverified_time } = verified;
+    let VerifiedSignature { covered, certificate: cert, embedded, cms_time, unverified_time, archive } = verified;
     info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(Time::from_pdf));
     let mut pool = embedded.to_vec();
     pool.extend(trust.certs.iter().cloned());
@@ -265,10 +274,11 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     {
         info.details.push(why);
     }
-    // Revocation evidence embedded in the document security store, if any. A verified
-    // revocation is final: later blocks must not soften the verdict.
+    // Revocation evidence embedded in the document security store or archived in the
+    // signature itself, if any. A verified revocation is final: later blocks must not soften
+    // the verdict.
     let signer = info.chain.first().cloned();
-    let revocation = check_dss_revocation(doc, signer.as_ref(), &at, info);
+    let revocation = check_dss_revocation(doc, signer.as_ref(), &at, &archive, info);
     let revoked = revocation == DssRevocation::Revoked;
     // Changes after signing.
     let mut locks = Locked::Kept;
@@ -493,25 +503,35 @@ enum DssRevocation {
     NotRevoked,
 }
 
-/// Check the revocation evidence in the catalog's `/DSS` against the signer's chain at `at`.
-/// Only evidence whose signature verifies against the issuer counts; returns whether the
-/// certificate is revoked (which invalidates the signature), or whether a cap kept the check from
-/// reading all of the evidence.
-fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Option<Time>, info: &mut SignatureInfo) -> DssRevocation {
+/// Check the revocation evidence in the catalog's `/DSS` and in the signer's own archive
+/// (`adbe-revocationInfoArchival`) against the signer's chain at `at`. Only evidence whose
+/// signature verifies against the issuer counts; returns whether the certificate is revoked
+/// (which invalidates the signature), or whether a cap kept the check from reading all of the
+/// evidence. When nothing covers the signer, that is said: no revocation check was made.
+fn check_dss_revocation(
+    doc: &Document,
+    signer: Option<&Certificate>,
+    at: &Option<Time>,
+    archive: &crate::cms::RevocationArchive,
+    info: &mut SignatureInfo,
+) -> DssRevocation {
     use crate::revocation::{CertificateList, OcspResponse, RevocationStatus};
     let (Some(signer), Some(at)) = (signer, *at) else { return DssRevocation::NotRevoked };
-    let Some(root) = doc.root() else { return DssRevocation::NotRevoked };
-    let Some(dss) = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").cloned()).map(|d| doc.resolve(&d)).and_then(|d| d.as_dict().cloned()) else {
-        return DssRevocation::NotRevoked;
-    };
+    let dss = doc
+        .root()
+        .and_then(|root| doc.get(root).as_dict().and_then(|c| c.get(b"DSS").cloned()))
+        .map(|d| doc.resolve(&d))
+        .and_then(|d| d.as_dict().cloned());
     let issuer = info.chain.get(1).unwrap_or(signer);
     // A verified revocation wins; "good" from any covering evidence is reported, but never
     // contradicts a revocation.
     let mut revoked = None;
     let mut covered = false;
     let mut sources = Vec::new();
-    let mut crls = DssEvidence::new(doc, &dss, b"CRLs");
-    for r in crls.by_ref() {
+    let mut cut = archive.cut;
+    let mut dss_crls = dss.as_ref().map(|d| DssEvidence::new(doc, d, b"CRLs"));
+    let crls = archive.crls.iter().cloned().chain(dss_crls.iter_mut().flat_map(|e| e.by_ref()));
+    for r in crls {
         let Ok(list) = CertificateList::parse(&r) else { continue };
         sources.push("CRL");
         match list.check(signer, issuer, at) {
@@ -523,10 +543,11 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
             RevocationStatus::Unknown => {}
         }
     }
-    let mut cut = crls.cut;
+    cut |= dss_crls.as_ref().is_some_and(|e| e.cut);
     if revoked.is_none() {
-        let mut ocsps = DssEvidence::new(doc, &dss, b"OCSPs");
-        for r in ocsps.by_ref() {
+        let mut dss_ocsps = dss.as_ref().map(|d| DssEvidence::new(doc, d, b"OCSPs"));
+        let ocsps = archive.ocsps.iter().cloned().chain(dss_ocsps.iter_mut().flat_map(|e| e.by_ref()));
+        for r in ocsps {
             let Ok(resp) = OcspResponse::parse(&r) else { continue };
             sources.push("OCSP");
             match resp.check(signer, issuer, at) {
@@ -538,7 +559,7 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
                 RevocationStatus::Unknown => {}
             }
         }
-        cut |= ocsps.cut;
+        cut |= dss_ocsps.as_ref().is_some_and(|e| e.cut);
     }
     match revoked {
         Some(at) => {
@@ -552,7 +573,7 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
         None if cut => {
             info.details.push(Detail::of(
                 "The signature could not be checked ({}).",
-                Fill::Reason("the /DSS holds more revocation evidence than PdfCraft reads".into()),
+                Fill::Reason("the document holds more revocation evidence than PdfCraft reads".into()),
             ));
             DssRevocation::Incomplete
         }
@@ -561,7 +582,12 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
                 .push(Detail::plain("The document's embedded revocation information shows that the signer's certificate has not been revoked."));
             DssRevocation::NotRevoked
         }
-        None => DssRevocation::NotRevoked,
+        None => {
+            info.details.push(Detail::plain(
+                "The signer's certificate was not checked for revocation: neither the document nor the signature carries revocation information that covers it, and PdfCraft does not check online.",
+            ));
+            DssRevocation::NotRevoked
+        }
     }
 }
 
@@ -744,6 +770,6 @@ fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, v: &Dict, (l0, o1, c
     info.details.extend(DigestAlg::Sha1.weakness().map(Detail::plain));
     finish_validation(
         SignatureValidation { doc, bytes, trust, info, cache },
-        VerifiedSignature { covered, certificate: cert, embedded: &certs, cms_time: None, unverified_time: None },
+        VerifiedSignature { covered, certificate: cert, embedded: &certs, cms_time: None, unverified_time: None, archive: Default::default() },
     );
 }

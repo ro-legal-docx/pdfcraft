@@ -14,6 +14,57 @@ const SIGNING_TIME: &str = "1.2.840.113549.1.9.5";
 const SIGNING_CERT_V2: &str = "1.2.840.113549.1.9.16.2.47";
 const SIGNING_CERT: &str = "1.2.840.113549.1.9.16.2.12";
 const TIMESTAMP_TOKEN: &str = "1.2.840.113549.1.9.16.2.14";
+/// Adobe's `adbe-revocationInfoArchival`: revocation evidence the signer archived in its own
+/// signed attributes.
+const REVOCATION_ARCHIVAL: &str = "1.2.840.113583.1.1.8";
+/// Most CRLs, and most OCSP responses, read from one signer's revocation archive.
+const MAX_ARCHIVED: usize = 16;
+
+/// Revocation evidence a signer archived in its signed attributes
+/// (`adbe-revocationInfoArchival`): the CRLs and OCSP responses, each as its own DER, as they
+/// stood when the signature was made. Qualified signers commonly ship their OCSP response
+/// this way instead of in the document's `/DSS`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RevocationArchive {
+    pub crls: Vec<Vec<u8>>,
+    pub ocsps: Vec<Vec<u8>>,
+    /// The archive held more evidence than is read, so what was read cannot clear the signer.
+    pub cut: bool,
+}
+
+/// The revocation archive in a signer's signed attributes (the SET as signed), or an empty one
+/// when there is none or it cannot be read.
+pub fn revocation_archive(signed_attrs: &[u8]) -> RevocationArchive {
+    let mut out = RevocationArchive::default();
+    let Ok(set) = Tlv::parse_all(signed_attrs) else { return out };
+    for a in set.children().unwrap_or_default() {
+        let Ok(p) = a.children() else { continue };
+        if p.first().and_then(|o| o.oid().ok()).as_deref() != Some(REVOCATION_ARCHIVAL) {
+            continue;
+        }
+        // RevocationInfoArchival ::= SEQUENCE { crl [0] EXPLICIT SEQUENCE OF CRLs OPTIONAL,
+        //   ocsp [1] EXPLICIT SEQUENCE OF OCSPResponse OPTIONAL, otherRevInfo [2] … OPTIONAL }
+        let Some(value) = p.get(1).and_then(|v| v.children().ok()).and_then(|v| v.into_iter().next()) else { continue };
+        for part in value.children().unwrap_or_default() {
+            let list = if part.tag == tag::ctx(0) {
+                &mut out.crls
+            } else if part.tag == tag::ctx(1) {
+                &mut out.ocsps
+            } else {
+                continue;
+            };
+            let Some(seq) = part.children().ok().and_then(|c| c.into_iter().next()) else { continue };
+            for item in seq.children().unwrap_or_default() {
+                if list.len() == MAX_ARCHIVED {
+                    out.cut = true;
+                    break;
+                }
+                list.push(item.raw.to_vec());
+            }
+        }
+    }
+    out
+}
 
 /// How a signer names its certificate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -479,6 +530,52 @@ fn build(input: SignedDataInput<'_>) -> Result<Vec<u8>, SignError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A signed-attribute SET holding the content type and, when given, an
+    /// `adbe-revocationInfoArchival` with these CRLs ([0]) and OCSP responses ([1]).
+    fn attrs_with_archive(crls: &[Vec<u8>], ocsps: &[Vec<u8>]) -> Vec<u8> {
+        let mut parts = Vec::new();
+        if !crls.is_empty() {
+            let refs: Vec<&[u8]> = crls.iter().map(Vec::as_slice).collect();
+            parts.push(der::explicit(0, &der::seq(&refs)));
+        }
+        if !ocsps.is_empty() {
+            let refs: Vec<&[u8]> = ocsps.iter().map(Vec::as_slice).collect();
+            parts.push(der::explicit(1, &der::seq(&refs)));
+        }
+        let part_refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let archive = attribute(REVOCATION_ARCHIVAL, &der::seq(&part_refs));
+        der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA)), &archive])
+    }
+
+    #[test]
+    fn revocation_archive_yields_each_crl_and_ocsp_response_as_its_own_der() {
+        let crl = der::seq(&[&der::int(1)]);
+        let ocsp = der::seq(&[&der::int(2), &der::int(3)]);
+        let read = revocation_archive(&attrs_with_archive(std::slice::from_ref(&crl), std::slice::from_ref(&ocsp)));
+        assert_eq!(read, RevocationArchive { crls: vec![crl], ocsps: vec![ocsp.clone()], cut: false });
+        // Only OCSP: the [1] part is still found when [0] is absent.
+        let read = revocation_archive(&attrs_with_archive(&[], std::slice::from_ref(&ocsp)));
+        assert_eq!((read.crls.len(), read.ocsps, read.cut), (0, vec![ocsp], false));
+    }
+
+    #[test]
+    fn revocation_archive_is_empty_without_the_attribute_or_when_unreadable() {
+        let plain = der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA))]);
+        assert_eq!(revocation_archive(&plain), RevocationArchive::default());
+        assert_eq!(revocation_archive(b"\x31\x05\x30"), RevocationArchive::default());
+        assert_eq!(revocation_archive(&[]), RevocationArchive::default());
+    }
+
+    #[test]
+    fn revocation_archive_past_its_cap_is_marked_cut_so_it_cannot_clear_a_signer() {
+        let many: Vec<Vec<u8>> = (0..=MAX_ARCHIVED as u64).map(|i| der::seq(&[&der::int(i)])).collect();
+        let read = revocation_archive(&attrs_with_archive(&many, &[]));
+        assert_eq!(read.crls.len(), MAX_ARCHIVED);
+        assert!(read.cut);
+        let read = revocation_archive(&attrs_with_archive(&many[..MAX_ARCHIVED], &[]));
+        assert!(!read.cut);
+    }
 
     #[test]
     fn external_signer_receives_legacy_attributes_once_and_preserves_error() -> Result<(), Box<dyn std::error::Error>> {

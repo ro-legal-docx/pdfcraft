@@ -209,6 +209,7 @@ pub const WORDINGS: &[&str] = &[
     // What the document's own revocation evidence says about the signer.
     "The signer's certificate has been revoked ({}).",
     "The document's embedded revocation information shows that the signer's certificate has not been revoked.",
+    "The signer's certificate was not checked for revocation: neither the document nor the signature carries revocation information that covers it, and PdfCraft does not check online.",
     // A standalone document timestamp, which is checked on its own.
     "The timestamp has no valid byte range.",
     "The timestamp's byte range does not match the file.",
