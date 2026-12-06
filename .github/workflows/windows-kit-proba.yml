@@ -1,0 +1,105 @@
+# Trial of the internal Windows kit on a clean Windows runner: the real installer (Windows PowerShell 5.1,
+# per-user MSI, per-user fonts, dictionary, PdfCraft trust-list merge, connector cache, launcher), run twice,
+# then the acceptance script with a real MCP session through the launcher. Uses the PdfCraft build of
+# run 47671585595 of this repository; nothing is built, signed, released or published.
+name: Windows kit trial (internal)
+
+on:
+  push:
+    branches: ["hgd-proba/**"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: kit-proba
+
+      - name: Download the PdfCraft Windows build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-x64
+          run-id: 47671585595
+          github-token: ${{ github.token }}
+          path: artefact
+
+      - name: Put the kit where it lives on a laptop (Claude\_instrumente\...) with a synthetic profile
+        shell: pwsh
+        run: |
+          $root = 'C:\HGD-proba\Claude'
+          New-Item -ItemType Directory -Path "$root\_artcraft", "$root\_instrumente" | Out-Null
+          Copy-Item -Recurse kit-proba "$root\_instrumente\instalare-windows-hgd"
+          $k = "$root\_instrumente\instalare-windows-hgd"
+          Copy-Item artefact\pdfcraft-0.22.0-windows-x64.msi "$k\aplicatii\"
+          Copy-Item artefact\pdfcraft-0.22.0-windows-x64-portable.zip "$k\conectori\"
+          # An existing PdfCraft profile: one other key, a recent file with diacritics, an empty trust list.
+          $d = "$env:APPDATA\PdfCraft\data"; New-Item -ItemType Directory -Path $d | Out-Null
+          $inner = '{"lang":"ro","recent":["C:\\Dosare\\Ștefan & Țâru <1>.pdf"],"trusted":[]}'
+          $ron = "{`n    `"other`": `"x`",`n    `"pdfcraft`": `"" + ($inner -replace '\\', '\\' -replace '"', '\"') + "`",`n}`n"
+          [IO.File]::WriteAllText("$d\app.ron", $ron, (New-Object Text.UTF8Encoding $false))
+          Get-Content "$d\app.ron"
+
+      - name: Install (first run)
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\HGD-proba\Claude\_instrumente\instalare-windows-hgd\instalare\instaleaza-tot.ps1"
+
+      - name: Install (second run, must change nothing)
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\HGD-proba\Claude\_instrumente\instalare-windows-hgd\instalare\instaleaza-tot.ps1"
+
+      - name: Acceptance (includes an MCP session through the launcher)
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\HGD-proba\Claude\_instrumente\instalare-windows-hgd\instalare\verifica.ps1"
+
+      - name: Trial mode on an empty folder (new-profile path)
+        shell: cmd
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\HGD-proba\Claude\_instrumente\instalare-windows-hgd\instalare\instaleaza-tot.ps1" -Proba C:\HGD-proba\gol || exit /b 1
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\HGD-proba\Claude\_instrumente\instalare-windows-hgd\instalare\verifica.ps1" -Proba C:\HGD-proba\gol
+
+      - name: Profile merge, environment and launcher edge cases
+        if: always()
+        shell: pwsh
+        run: |
+          $d = "$env:APPDATA\PdfCraft\data"
+          Get-ChildItem $d | Format-Table Name, Length
+          $t = [IO.File]::ReadAllText("$d\app.ron")
+          "other kept: " + ($t -match '"other": "x"')
+          "diacritics kept: " + ($t.Contains('Ștefan & Țâru'))
+          "backups: " + @(Get-ChildItem "$d\app.ron.inainte-UE-*").Count
+          "HGD_ARTCRAFT_LANSATOR=" + [Environment]::GetEnvironmentVariable('HGD_ARTCRAFT_LANSATOR', 'User')
+          "HGD_CLAUDE_DIR=" + [Environment]::GetEnvironmentVariable('HGD_CLAUDE_DIR', 'User')
+          $l = [Environment]::GetEnvironmentVariable('HGD_ARTCRAFT_LANSATOR', 'User')
+          $s = 'C:/HGD-proba/Claude/_instrumente/instalare-windows-hgd/conectori/plugin/scripts/lansator.sh'
+          & $l --version; "exit --version: $LASTEXITCODE"
+          & $l $s necunoscut; "exit unknown tool (expect 2): $LASTEXITCODE"
+          $env:HGD_CLAUDE_DIR = 'C:\HGD-proba\fara-artcraft'; New-Item -ItemType Directory $env:HGD_CLAUDE_DIR | Out-Null
+          & $l $s pdfcraft; "exit without _artcraft (expect 1): $LASTEXITCODE"
+          $env:HGD_CLAUDE_DIR = [Environment]::GetEnvironmentVariable('HGD_CLAUDE_DIR', 'User')
+          & $l --diagnostic $s pdfcraft; "exit diagnostic: $LASTEXITCODE"
+          Get-ChildItem "$env:LOCALAPPDATA\Programs\ArtCraft" -Recurse -Depth 1 | Select-Object -First 30 FullName
+          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Fonts" | Format-Table Name, Length
+          Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
+
+      - name: Collect logs
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory jurnale | Out-Null
+          Copy-Item -Recurse "$env:LOCALAPPDATA\hgd-artcraft\jurnal" jurnale\ -ErrorAction SilentlyContinue
+          Copy-Item "$env:APPDATA\PdfCraft\data\app.ron*" jurnale\ -ErrorAction SilentlyContinue
+          Copy-Item -Recurse C:\HGD-proba\gol\Local\hgd-artcraft\jurnal jurnale\proba-jurnal -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: kit-proba-jurnale
+          path: jurnale
+          retention-days: 30

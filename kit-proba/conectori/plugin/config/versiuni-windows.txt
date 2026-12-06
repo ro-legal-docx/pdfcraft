@@ -1,0 +1,8 @@
+# Versiunile fixate pentru Windows x64 (pluginul hgd-artcraft 0.14.0, 2026-12-06). Le citește lansator.exe.
+# Arhivele sunt cele portabile din rulările GitHub ale fork-urilor ro-legal-docx (ramurile hgd-win/*),
+# compilate cu MSVC și Rust 1.95.0, nesemnate; se verifică prin SHA-256 la instalare și la fiecare pornire.
+PDFCRAFT_VERSION=0.22.0-hgd.3
+PDFCRAFT_ZIP=pdfcraft-0.22.0-windows-x64-portable.zip
+PDFCRAFT_SHA256=cca87b1aa8a824fc1e8a2093e3fd3ec9d076ddaacd2076039fb8c3d6210fe717
+PDFCRAFT_BIN=pdfcraft-cli.exe
+LUCRU_SUBDIR=_artcraft

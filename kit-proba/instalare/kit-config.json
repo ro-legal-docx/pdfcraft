@@ -1,0 +1,37 @@
+{
+  "data_kit": "2026-12-06",
+  "plugin_minim": "0.14.0",
+  "msi": [
+    {
+      "nume": "PdfCraft",
+      "fisier": "aplicatii/pdfcraft-0.22.0-windows-x64.msi",
+      "versiune": "0.22.0-hgd.3",
+      "versiune_msi": "0.22.0",
+      "exe": "pdfcraft.exe",
+      "exe_sha256": "f769974a78a7bc4e7e62551e8eb9c226d68dd684ab7a00d4fec0b6dccc092d9d"
+    }
+  ],
+  "deckcraft": null,
+  "conectori": [
+    {
+      "unealta": "pdfcraft",
+      "zip": "conectori/pdfcraft-0.22.0-windows-x64-portable.zip",
+      "sha256": "cca87b1aa8a824fc1e8a2093e3fd3ec9d076ddaacd2076039fb8c3d6210fe717",
+      "versiune": "0.22.0-hgd.3",
+      "bin": "pdfcraft-cli.exe"
+    }
+  ],
+  "incredere": {
+    "app_ron": "incredere-ue/app.ron",
+    "certificate": 1902
+  },
+  "fonturi_obligatorii": [
+    "Oswald"
+  ],
+  "lansator": {
+    "fisier": "conectori/lansator.exe",
+    "versiune": "1.0.0",
+    "sha256": "fdf4f79ceb89e29165a266d389c2eeb3db138e1f1d818cb4fb63a7182e613507"
+  },
+  "numar_fisiere": 24
+}
