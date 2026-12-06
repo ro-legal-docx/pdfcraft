@@ -89,32 +89,42 @@ if ($cd) { $env:HGD_CLAUDE_DIR = $cd }
 if ($Proba) { $env:HGD_ARTCRAFT_CACHE = $Cache }
 $scriptSh = KitPath 'conectori\plugin\scripts\lansator.sh'
 function Sesiune-Mcp($unealta) {
-    $psi = New-Object System.Diagnostics.ProcessStartInfo $lans
-    $psi.Arguments = "`"$($scriptSh -replace '\\', '/')`" $unealta"
+    # Cererile se dau dintr-un fișier UTF-8 fără BOM, prin redirecționarea lui cmd.exe. Nu se scriu prin
+    # Process.StandardInput: în .NET Framework acela pune un BOM la pornire când consola e în UTF-8 (cod 65001),
+    # iar serverul MCP îl respinge („expected value at line 1 column 1”). Claude nu trimite BOM; proba trimite
+    # exact ce trimite Claude. Când fișierul se termină, serverul răspunde la ambele cereri și se oprește.
+    $dj = Join-Path $Cache 'jurnal'
+    if (-not (Test-Path -LiteralPath $dj)) { New-Item -ItemType Directory -Path $dj -Force | Out-Null }
+    $fin = Join-Path $dj ("mcp-cerere-$unealta-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + "-$PID.txt")
+    $cereri = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"verifica-hgd","version":"1"}}}' + "`n" +
+              '{"jsonrpc":"2.0","method":"notifications/initialized"}' + "`n" +
+              '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' + "`n"
+    [IO.File]::WriteAllBytes($fin, $Utf8.GetBytes($cereri))
+    $psi = New-Object System.Diagnostics.ProcessStartInfo $env:ComSpec
+    $psi.Arguments = '/d /s /c ""' + $lans + '" "' + ($scriptSh -replace '\\', '/') + '" ' + $unealta + ' < "' + $fin + '""'
     $psi.UseShellExecute = $false
-    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $Utf8; $psi.StandardErrorEncoding = $Utf8
     $p = [Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEndAsync()
     $err = $p.StandardError.ReadToEndAsync()
     try {
-        $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"verifica-hgd","version":"1"}}}')
-        $p.StandardInput.Flush()
-        $t = $p.StandardOutput.ReadLineAsync()
-        if (-not $t.Wait(90000)) { return "fără răspuns la initialize în 90 s" }
-        $init = $t.Result
-        if (-not $init -or $init -notmatch '"result"') { return "răspuns neașteptat la initialize: $init" }
-        $p.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
-        $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}')
-        $p.StandardInput.Flush()
-        $t = $p.StandardOutput.ReadLineAsync()
-        if (-not $t.Wait(90000)) { return "fără răspuns la tools/list în 90 s" }
-        $n = ([regex]::Matches($t.Result, '"name"\s*:')).Count
+        if (-not $p.WaitForExit(120000)) {
+            try { $ErrorActionPreference = 'Continue'; & taskkill.exe /T /F /PID $p.Id *> $null } catch {}
+            return "fără răspuns complet în 120 s"
+        }
+        [void]$out.Wait(10000)
+        $rasp = @($out.Result -split "`r?`n" | Where-Object { $_.Trim() })
+        $init = @($rasp | Where-Object { $_ -match '"id"\s*:\s*1\s*[,}]' }) | Select-Object -First 1
+        $lista = @($rasp | Where-Object { $_ -match '"id"\s*:\s*2\s*[,}]' }) | Select-Object -First 1
+        if (-not $init -or $init -notmatch '"result"') { return "răspuns neașteptat la initialize: $init $($rasp -join ' ')" }
+        if (-not $lista -or $lista -notmatch '"result"') { return "răspuns neașteptat la tools/list: $lista" }
+        $n = ([regex]::Matches($lista, '"name"\s*:')).Count
         $srv = [regex]::Match($init, '"serverInfo"\s*:\s*\{[^}]*\}').Value
         return "OK|$n instrumente; $srv"
     } finally {
-        try { $p.StandardInput.Close() } catch {}
-        if (-not $p.WaitForExit(10000)) { $p.Kill() }
-        $e = $err.Result.Trim()
+        [void]$err.Wait(10000)
+        $e = "$($err.Result)".Trim()
         if ($e) { [void]$linii.Add("      stderr $unealta`: " + ($e -replace "`r?`n", ' | ')) }
     }
 }
