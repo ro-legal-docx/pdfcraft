@@ -37,6 +37,7 @@ jobs:
           New-Item -ItemType Directory -Path "$root\_artcraft", "$root\_instrumente" | Out-Null
           Copy-Item -Recurse kit-proba "$root\_instrumente\instalare-windows-hgd"
           $k = "$root\_instrumente\instalare-windows-hgd"
+          New-Item -ItemType Directory -Force -Path "$k\aplicatii", "$k\conectori" | Out-Null
           Copy-Item artefact\pdfcraft-0.22.0-windows-x64.msi "$k\aplicatii\"
           Copy-Item artefact\pdfcraft-0.22.0-windows-x64-portable.zip "$k\conectori\"
           # An existing PdfCraft profile: one other key, a recent file with diacritics, an empty trust list.
@@ -68,6 +69,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           $d = "$env:APPDATA\PdfCraft\data"
           Get-ChildItem $d | Format-Table Name, Length
           $t = [IO.File]::ReadAllText("$d\app.ron")

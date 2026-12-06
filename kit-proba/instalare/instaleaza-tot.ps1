@@ -55,7 +55,7 @@ if ($deschise -and -not $Proba) {
 
 # --- 1. Amprentele kitului ----------------------------------------------------------------------------------------
 Info 'Verific amprentele tuturor fișierelor din kit (SHA256SUMS.txt)...'
-$sume = Get-Content -LiteralPath (Join-Path $Kit 'SHA256SUMS.txt') -Encoding UTF8 | Where-Object { $_ -match '^[0-9a-f]{64}  ' }
+$sume = @(Get-Content -LiteralPath (Join-Path $Kit 'SHA256SUMS.txt') -Encoding UTF8 | Where-Object { $_ -match '^[0-9a-f]{64}  ' })
 $gresite = @()
 foreach ($l in $sume) {
     $h = $l.Substring(0, 64); $rel = $l.Substring(66)
@@ -132,9 +132,9 @@ $enUS = [Globalization.CultureInfo]::GetCultureInfo('en-US')
 function NumeFont($path) {
     try {
         $g = New-Object System.Windows.Media.GlyphTypeface (New-Object Uri $path)
-        $fam = $g.Win32FamilyNames[$enUS]; $face = $g.Win32FaceNames[$enUS]
-        if (-not $fam) { $fam = @($g.Win32FamilyNames.Values)[0] }
-        if (-not $face) { $face = @($g.Win32FaceNames.Values)[0] }
+        $fam = $null; $face = $null
+        if (-not $g.Win32FamilyNames.TryGetValue($enUS, [ref]$fam) -or -not $fam) { $fam = @($g.Win32FamilyNames.Values)[0] }
+        if (-not $g.Win32FaceNames.TryGetValue($enUS, [ref]$face) -or -not $face) { $face = @($g.Win32FaceNames.Values)[0] }
         if ($face -eq 'Regular') { return $fam } else { return "$fam $face" }
     } catch { return $null }
 }

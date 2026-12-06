@@ -31,7 +31,7 @@ $chei = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\So
 foreach ($a in $Cfg.msi) {
     $e = @(Get-ItemProperty -Path $chei -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq $a.nume })
     if ($Proba) { R $true "[probă] $($a.nume): MSI neinstalat în probă"; continue }
-    R ($e.Count -eq 1 -and $e[0].DisplayVersion -eq $a.versiune_msi) "$($a.nume) instalat: $(($e | ForEach-Object { "$($_.DisplayVersion) în $($_.InstallLocation)" }) -join '; ')"
+    R ($e.Count -eq 1 -and $e[0].DisplayVersion -eq $a.versiune_msi) "$($a.nume) instalat: versiunea $(($e | ForEach-Object { $_.DisplayVersion }) -join ', ') (așteptat $($a.versiune_msi))"
     $exe = @(Get-ChildItem -Path (Join-Path $LocalApp "Programs\ArtCraft\$($a.nume)") -Filter $a.exe -File -ErrorAction SilentlyContinue)
     R ($exe.Count -eq 1 -and (Sha $exe[0].FullName) -eq $a.exe_sha256) "$($a.nume): $($a.exe) identic cu cel din kit"
 }
