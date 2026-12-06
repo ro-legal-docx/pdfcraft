@@ -1,0 +1,128 @@
+# Windows x64 build of an internal branch: the app's own packaging/windows/package.ps1 (MSI and
+# portable zip, app and CLI), unsigned, plus the workspace tests as upstream CI runs them on
+# Windows. Runs once per push to an hgd-win/* branch; nothing is signed, released or published.
+name: Windows x64 (unsigned, internal)
+
+on:
+  push:
+    branches: ["hgd-win/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-x64-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 300
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      RUST_BACKTRACE: 1
+      RUSTUP_TOOLCHAIN: "1.95.0"
+      TARGET: x86_64-pc-windows-msvc
+      APP: ${{ github.event.repository.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust 1.95.0 (the toolchain of the macOS builds)
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          rustc --version; cargo --version
+
+      - name: Build variables (version from Cargo.toml, label HGD)
+        shell: pwsh
+        run: |
+          $prefix = $env:APP.ToUpper()
+          "${prefix}_BUILD_LABEL=HGD" >> $env:GITHUB_ENV
+          "${prefix}_BUILD_SHA=$env:GITHUB_SHA" >> $env:GITHUB_ENV
+          "${prefix}_BUILD_DATE=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))" >> $env:GITHUB_ENV
+
+      - name: Check out craft-fonts (the ref the app's release workflow names)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
+          persist-credentials: false
+
+      - name: craft-i18n revision
+        id: i18n
+        shell: bash
+        run: |
+          if [ -f craft-i18n.rev ]; then echo "rev=$(tr -d '[:space:]' < craft-i18n.rev)" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Check out craft-i18n (the app's craft-i18n.rev)
+        if: steps.i18n.outputs.rev != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.i18n.outputs.rev }}
+          path: craft-i18n
+          persist-credentials: false
+
+      - name: Point the build at craft-i18n
+        if: steps.i18n.outputs.rev != ''
+        shell: pwsh
+        run: |
+          "CRAFT_I18N_DIR=$env:GITHUB_WORKSPACE\craft-i18n" >> $env:GITHUB_ENV
+          "CRAFT_I18N_REQUIRED=1" >> $env:GITHUB_ENV
+
+      - name: Install WiX 5.0.2
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed' }
+          wix extension add -g "WixToolset.UI.wixext/5.0.2" "WixToolset.Util.wixext/5.0.2"
+          if ($LASTEXITCODE -ne 0) { throw 'WiX extensions failed' }
+
+      - name: Build and package (unsigned)
+        shell: pwsh
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+        run: ./packaging/windows/package.ps1 -Arch x64
+
+      - name: Checksums and build record
+        shell: pwsh
+        run: |
+          $d = 'dist/release'
+          Get-ChildItem $d -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content "$d/SHA256SUMS.txt" -Encoding utf8
+          @{ repo = "$env:GITHUB_REPOSITORY"; ref = "$env:GITHUB_REF"; sha = "$env:GITHUB_SHA"; run = "$env:GITHUB_RUN_ID"; rustc = (rustc --version) } | ConvertTo-Json | Set-Content "$d/build-record.json" -Encoding utf8
+          Get-Content "$d/SHA256SUMS.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Workspace tests (as upstream CI runs them on Windows)
+        id: tests
+        continue-on-error: true
+        shell: pwsh
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+        run: |
+          $prefix = $env:APP.ToUpper()
+          # Upstream tests expect an unlabelled build (as on macOS: tests run without the label).
+          Remove-Item "Env:${prefix}_BUILD_LABEL" -ErrorAction SilentlyContinue
+          [Environment]::SetEnvironmentVariable("${prefix}_REQUIRE_WINRES", '1')
+          cargo test --workspace --locked --no-fail-fast 2>&1 | Tee-Object -FilePath tests-windows.log
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-x64-tests
+          path: tests-windows.log
+          if-no-files-found: warn
+          retention-days: 30
