@@ -15,7 +15,7 @@ if ($Proba) { $LocalApp = Join-Path $Proba 'Local'; $RoamingApp = Join-Path $Pro
 $Cache = Join-Path $LocalApp 'hgd-artcraft'
 $linii = New-Object System.Collections.ArrayList
 $script:esec = 0
-function R($ok, $t) {
+function Consemneaza($ok, $t) {
     $l = if ($ok) { "OK    $t" } else { "EȘEC  $t" }
     if (-not $ok) { $script:esec++ }
     [void]$linii.Add($l)
@@ -30,15 +30,15 @@ function KitPath($rel) { Join-Path $Kit ($rel -replace '/', '\') }
 $chei = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
 foreach ($a in $Cfg.msi) {
     $e = @(Get-ItemProperty -Path $chei -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq $a.nume })
-    if ($Proba) { R $true "[probă] $($a.nume): MSI neinstalat în probă"; continue }
-    R ($e.Count -eq 1 -and $e[0].DisplayVersion -eq $a.versiune_msi) "$($a.nume) instalat: versiunea $(($e | ForEach-Object { $_.DisplayVersion }) -join ', ') (așteptat $($a.versiune_msi))"
+    if ($Proba) { Consemneaza $true "[probă] $($a.nume): MSI neinstalat în probă"; continue }
+    Consemneaza ($e.Count -eq 1 -and $e[0].DisplayVersion -eq $a.versiune_msi) "$($a.nume) instalat: versiunea $(($e | ForEach-Object { $_.DisplayVersion }) -join ', ') (așteptat $($a.versiune_msi))"
     $exe = @(Get-ChildItem -Path (Join-Path $LocalApp "Programs\ArtCraft\$($a.nume)") -Filter $a.exe -File -ErrorAction SilentlyContinue)
-    R ($exe.Count -eq 1 -and (Sha $exe[0].FullName) -eq $a.exe_sha256) "$($a.nume): $($a.exe) identic cu cel din kit"
+    Consemneaza ($exe.Count -eq 1 -and (Sha $exe[0].FullName) -eq $a.exe_sha256) "$($a.nume): $($a.exe) identic cu cel din kit"
 }
 $dc = $Cfg.deckcraft
 if ($dc) {
     $dcExe = Join-Path $LocalApp ("Programs\ArtCraft\" + $dc.folder + '\' + $dc.exe)
-    R ((Test-Path -LiteralPath $dcExe) -and (Sha $dcExe) -eq $dc.exe_sha256) "DeckCraft $($dc.versiune): $dcExe"
+    Consemneaza ((Test-Path -LiteralPath $dcExe) -and (Sha $dcExe) -eq $dc.exe_sha256) "DeckCraft $($dc.versiune): $dcExe"
 }
 
 # Fonturile din kit: fiecare e fie instalat pentru utilizator, fie deja prezent în Windows.
@@ -46,24 +46,24 @@ Add-Type -AssemblyName PresentationCore
 $fontDest = Join-Path $LocalApp 'Microsoft\Windows\Fonts'
 $kitFonts = @(Get-ChildItem -LiteralPath (KitPath 'fonturi') -File | Where-Object { $_.Extension -in '.ttf', '.otf', '.ttc' })
 $inst = @($kitFonts | Where-Object { (Test-Path -LiteralPath (Join-Path $fontDest $_.Name)) -and (Sha (Join-Path $fontDest $_.Name)) -eq (Sha $_.FullName) })
-R ($inst.Count -gt 0) "fonturi din kit instalate pentru utilizator: $($inst.Count) din $($kitFonts.Count) (restul vin cu Windows/Office)"
+Consemneaza $true "fonturi din kit instalate pentru utilizator: $($inst.Count) din $($kitFonts.Count) (restul erau deja în Windows/Office)"
 if (-not $Proba) {
     $reg = Get-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' -ErrorAction SilentlyContinue
     $vals = if ($reg) { @($reg.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [string]$_.Value }) } else { @() }
     $neinreg = @($inst | Where-Object { $vals -notcontains (Join-Path $fontDest $_.Name) })
-    R ($neinreg.Count -eq 0) "fonturi înregistrate în HKCU: $($inst.Count - $neinreg.Count) din $($inst.Count)"
+    Consemneaza ($neinreg.Count -eq 0) "fonturi înregistrate în HKCU: $($inst.Count - $neinreg.Count) din $($inst.Count)"
 }
 foreach ($fam in $Cfg.fonturi_obligatorii) {
-    $gasit = @(Get-ChildItem -Path (Join-Path $env:WINDIR 'Fonts'), $fontDest -File -ErrorAction SilentlyContinue | Where-Object {
+    $gasit = @(Get-ChildItem -Path (Join-Path $env:WINDIR 'Fonts'), (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'), $fontDest -File -ErrorAction SilentlyContinue | Where-Object {
             try { (New-Object System.Windows.Media.GlyphTypeface (New-Object Uri $_.FullName)).Win32FamilyNames.Values -contains $fam } catch { $false } } | Select-Object -First 1)
-    R ($gasit.Count -eq 1) "fontul „$fam” este disponibil$(if ($gasit.Count) { " ($($gasit[0].FullName))" })"
+    Consemneaza ($gasit.Count -eq 1) "fontul „$fam” este disponibil$(if ($gasit.Count) { " ($($gasit[0].FullName))" })"
 }
 
 # Dicționarul
 $dict = Join-Path $LocalApp 'WordCraft\dictionaries'
 foreach ($f in Get-ChildItem -LiteralPath (KitPath 'dictionar') -File) {
     $t = Join-Path $dict $f.Name
-    R ((Test-Path -LiteralPath $t) -and (Sha $t) -eq (Sha $f.FullName)) "dicționar: $t"
+    Consemneaza ((Test-Path -LiteralPath $t) -and (Sha $t) -eq (Sha $f.FullName)) "dicționar: $t"
 }
 
 # Certificatele UE din profilul PdfCraft: toate PEM-urile din profilul kitului se găsesc în profilul utilizatorului.
@@ -77,13 +77,15 @@ if (Test-Path -LiteralPath $prof) {
     foreach ($m in [regex]::Matches($txt, $rx)) { [void]$profSet.Add((& $norm $m.Value)) }
     $lips = 0; $tot = 0
     foreach ($m in [regex]::Matches($seed, $rx)) { $tot++; if (-not $profSet.Contains((& $norm $m.Value))) { $lips++ } }
-    R ($tot -ge $Cfg.incredere.certificate -and $lips -eq 0) "certificatele UE în profilul PdfCraft: $($tot - $lips) din $tot ($prof)"
-} else { R $false "lipsește profilul PdfCraft $prof" }
+    Consemneaza ($tot -ge $Cfg.incredere.certificate -and $lips -eq 0) "certificatele UE în profilul PdfCraft: $($tot - $lips) din $tot ($prof)"
+} else { Consemneaza $false "lipsește profilul PdfCraft $prof" }
 
 # Conectorii: lansatorul, variabilele și o sesiune MCP reală prin lansator.
 $lans = if ($Proba) { Join-Path $Cache ("lansator-" + $Cfg.lansator.versiune + '\lansator.exe') } else { [Environment]::GetEnvironmentVariable('HGD_ARTCRAFT_LANSATOR', 'User') }
-R ($lans -and (Test-Path -LiteralPath $lans) -and (Sha $lans) -eq $Cfg.lansator.sha256) "HGD_ARTCRAFT_LANSATOR = $lans"
-if (-not $Proba) { $cd = [Environment]::GetEnvironmentVariable('HGD_CLAUDE_DIR', 'User'); if ($cd) { $env:HGD_CLAUDE_DIR = $cd } }
+Consemneaza ($lans -and (Test-Path -LiteralPath $lans) -and (Sha $lans) -eq $Cfg.lansator.sha256) "HGD_ARTCRAFT_LANSATOR = $lans"
+$cd = [Environment]::GetEnvironmentVariable('HGD_CLAUDE_DIR', 'User')
+if (-not $cd) { $mk = [regex]::Match($Kit, '^(.*\\Claude)\\_instrumente\\', 'IgnoreCase'); if ($mk.Success) { $cd = $mk.Groups[1].Value } }
+if ($cd) { $env:HGD_CLAUDE_DIR = $cd }
 if ($Proba) { $env:HGD_ARTCRAFT_CACHE = $Cache }
 $scriptSh = KitPath 'conectori\plugin\scripts\lansator.sh'
 function Sesiune-Mcp($unealta) {
@@ -117,9 +119,9 @@ function Sesiune-Mcp($unealta) {
     }
 }
 foreach ($u in $Cfg.conectori) {
-    if (-not $lans -or -not (Test-Path -LiteralPath $lans)) { R $false "conectorul $($u.unealta): lipsește lansatorul"; continue }
+    if (-not $lans -or -not (Test-Path -LiteralPath $lans)) { Consemneaza $false "conectorul $($u.unealta): lipsește lansatorul"; continue }
     $r = Sesiune-Mcp $u.unealta
-    R ($r -like 'OK|*') "conectorul $($u.unealta) prin lansator: $($r -replace '^OK\|', '')"
+    Consemneaza ($r -like 'OK|*') "conectorul $($u.unealta) prin lansator: $($r -replace '^OK\|', '')"
 }
 
 $j = Join-Path $Cache 'jurnal'

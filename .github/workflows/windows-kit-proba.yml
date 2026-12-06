@@ -74,7 +74,9 @@ jobs:
           Get-ChildItem $d | Format-Table Name, Length
           $t = [IO.File]::ReadAllText("$d\app.ron")
           "other kept: " + ($t -match '"other": "x"')
-          "diacritics kept: " + ($t.Contains('Ștefan & Țâru'))
+          $o = ([regex]::Match($t, '"pdfcraft"\s*:\s*("(?:[^"\\]|\\.)*")').Groups[1].Value | ConvertFrom-Json) | ConvertFrom-Json
+          "recent file kept exactly (decoded): " + ($o.recent[0] -ceq 'C:\Dosare\Ștefan & Țâru <1>.pdf') + ' / ' + $o.recent[0]
+          "trusted in profile: " + @($o.trusted).Count
           "backups: " + @(Get-ChildItem "$d\app.ron.inainte-UE-*").Count
           "HGD_ARTCRAFT_LANSATOR=" + [Environment]::GetEnvironmentVariable('HGD_ARTCRAFT_LANSATOR', 'User')
           "HGD_CLAUDE_DIR=" + [Environment]::GetEnvironmentVariable('HGD_CLAUDE_DIR', 'User')

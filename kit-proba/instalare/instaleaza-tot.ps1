@@ -141,13 +141,20 @@ function NumeFont($path) {
 $cheiFonturi = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts', 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
 $existente = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 $fisiereExistente = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+# Contează numai fonturile ale căror fișiere stau unde le caută aplicațiile ArtCraft: %WINDIR%\Fonts și dosarul de
+# fonturi al utilizatorului (un font Office „din nor”, înregistrat în alt dosar, nu e văzut de ele).
+$dosareFonturi = @((Join-Path $env:WINDIR 'Fonts'), (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'))
 foreach ($k in $cheiFonturi) {
     $props = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
     if (-not $props) { continue }
     foreach ($pr in $props.PSObject.Properties) {
         if ($pr.Name -like 'PS*') { continue }
+        $v = [string]$pr.Value
+        if (-not $v) { continue }
+        $cale = if ([IO.Path]::IsPathRooted($v)) { $v } else { Join-Path $dosareFonturi[0] $v }
+        if (-not (Test-Path -LiteralPath $cale -PathType Leaf) -or (Split-Path -Parent $cale) -notin $dosareFonturi) { continue }
         foreach ($n in ($pr.Name -replace '\s*\((TrueType|OpenType|All res)\)\s*$', '') -split '\s*&\s*') { [void]$existente.Add($n.Trim()) }
-        [void]$fisiereExistente.Add([IO.Path]::GetFileName([string]$pr.Value))
+        [void]$fisiereExistente.Add([IO.Path]::GetFileName($cale))
     }
 }
 $fontDest = Join-Path $LocalApp 'Microsoft\Windows\Fonts'
