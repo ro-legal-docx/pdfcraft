@@ -56,7 +56,8 @@ if (-not $Proba) {
 foreach ($fam in $Cfg.fonturi_obligatorii) {
     $gasit = @(Get-ChildItem -Path (Join-Path $env:WINDIR 'Fonts'), (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'), $fontDest -File -ErrorAction SilentlyContinue | Where-Object {
             try { (New-Object System.Windows.Media.GlyphTypeface (New-Object Uri $_.FullName)).Win32FamilyNames.Values -contains $fam } catch { $false } } | Select-Object -First 1)
-    Consemneaza ($gasit.Count -eq 1) "fontul „$fam” este disponibil$(if ($gasit.Count) { " ($($gasit[0].FullName))" })"
+    # Ghilimelele românești „ ” închid un șir "…" în PowerShell; textul cu ele se scrie între apostrofuri.
+    Consemneaza ($gasit.Count -eq 1) ('fontul „{0}” este disponibil{1}' -f $fam, $(if ($gasit.Count) { " ($($gasit[0].FullName))" } else { '' }))
 }
 
 # Dicționarul

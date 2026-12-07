@@ -175,7 +175,7 @@ foreach ($f in Get-ChildItem -LiteralPath (KitPath 'fonturi') -File | Where-Obje
     $tip = if ($f.Extension -eq '.otf') { 'OpenType' } else { 'TrueType' }
     if (-not $Proba) {
         $vn = "$nume ($tip)"
-        if ($null -ne (Get-ItemProperty -Path $cheieUser -Name $vn -ErrorAction SilentlyContinue)) { Atentie "intrarea de registru „$vn” există deja; nu o ating ($($f.Name) rămâne copiat, dar neînregistrat)" }
+        if ($null -ne (Get-ItemProperty -Path $cheieUser -Name $vn -ErrorAction SilentlyContinue)) { Atentie ('intrarea de registru „{0}” există deja; nu o ating ({1} rămâne copiat, dar neînregistrat)' -f $vn, $f.Name) }
         else { New-ItemProperty -Path $cheieUser -Name $vn -Value $tinta -PropertyType String | Out-Null }
     }
     [void]$existente.Add($nume); $nou++
