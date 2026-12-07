@@ -318,12 +318,14 @@ foreach ($u in $Cfg.conectori) {
     if (Cache-Valid $tinta) { Ok "conectorul $($u.unealta) $($u.versiune) verificat și pregătit ($tinta)" } else { Atentie "verificarea finală a conectorului $($u.unealta) a eșuat ($tinta)" }
 }
 
-# Lansatorul conectorilor și variabilele de mediu pe care le citește pluginul hgd-artcraft.
+# Lansatorul conectorilor. Pluginul hgd-artcraft pornește conectorii cu "${LOCALAPPDATA:-}/bin/bash": pe Mac asta
+# e /bin/bash, pe Windows e %LOCALAPPDATA%\bin\bash(.exe), adică lansatorul de mai jos. Numele și locul sunt fixe,
+# fiindcă aplicația Claude completează în comanda pluginului numai variabilele standard ale Windows.
 $lz = $Cfg.lansator
-$lDir = Join-Path $Cache ("lansator-" + $lz.versiune)
-$lExe = Join-Path $lDir 'lansator.exe'
+$lDir = Join-Path $LocalApp 'bin'
+$lExe = Join-Path $lDir 'bash.exe'
 if (Test-Path -LiteralPath $lExe) {
-    if ((Sha $lExe) -eq $lz.sha256) { Ok "lansatorul $($lz.versiune) există ($lExe)" } else { Atentie "$lExe există cu alt conținut; nu îl ating"; $lExe = $null }
+    if ((Sha $lExe) -eq $lz.sha256) { Ok "lansatorul $($lz.versiune) există ($lExe)" } else { Atentie "$lExe există cu alt conținut; nu îl ating (conectorii Claude nu vor porni până nu e lămurit)"; $lExe = $null }
 } else {
     if (-not (Test-Path $lDir)) { New-Item -ItemType Directory -Path $lDir | Out-Null }
     Copy-Item -LiteralPath (KitPath $lz.fisier) -Destination $lExe
@@ -337,8 +339,6 @@ function Seteaza-Var($nume, $val) {
     [Environment]::SetEnvironmentVariable($nume, $val, 'User')
     if ($vechi) { Ok "$nume=$val (înainte: $vechi)" } else { Ok "$nume=$val" }
 }
-if ($lExe) { Seteaza-Var 'HGD_ARTCRAFT_LANSATOR' $lExe }
-
 # Folderul Claude: dacă kitul stă în Claude\_instrumente\..., acela e folderul Claude al acestui calculator.
 $claude = [Environment]::GetEnvironmentVariable('HGD_CLAUDE_DIR', 'User')
 $m = [regex]::Match($Kit, '^(.*\\Claude)\\_instrumente\\', 'IgnoreCase')
@@ -370,8 +370,8 @@ if ($script:Probleme -eq 0) {
 }
 Info ''
 Info 'Pași rămași:'
-Info '  1. Ieșiți complet din aplicația Claude (clic dreapta pe pictograma din bara de sistem → Quit) și porniți-o din nou,'
-Info '     ca să citească variabilele noi; conectorii PdfCraft, WordCraft și GridCraft pornesc apoi singuri.'
+Info '  1. Ieșiți complet din aplicația Claude (clic dreapta pe pictograma din bara de sistem → Quit) și porniți-o din nou;'
+Info '     conectorii PdfCraft, WordCraft și GridCraft pornesc apoi singuri.'
 Info "  2. Pluginul hgd-artcraft trebuie să fie cel puțin versiunea $($Cfg.plugin_minim) (ține de contul Claude, nu de calculator)."
 Info '  3. Programele sunt nesemnate: la prima pornire, Windows poate afișa „Windows a protejat PC-ul”.'
 Info '     Alegeți „Mai multe informații” → „Rulați oricum”.'

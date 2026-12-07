@@ -65,6 +65,62 @@ jobs:
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\HGD-proba\Claude\_instrumente\instalare-windows-hgd\instalare\instaleaza-tot.ps1" -Proba C:\HGD-proba\gol || exit /b 1
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\HGD-proba\Claude\_instrumente\instalare-windows-hgd\instalare\verifica.ps1" -Proba C:\HGD-proba\gol
 
+      - name: Start the connector the way the Claude desktop app does
+        shell: pwsh
+        run: |
+          # The desktop app resolves the plugin command "${LOCALAPPDATA:-}/bin/bash" itself, fills in only a fixed
+          # list of Windows variables, passes only those to the server, and spawns with cross-spawn (shell: false).
+          New-Item -ItemType Directory C:\HGD-proba\node | Out-Null
+          Set-Location C:\HGD-proba\node
+          npm init -y | Out-Null
+          npm install --no-audit --no-fund cross-spawn@7.0.6 | Out-Null
+          @'
+          const { spawn } = require('child_process');
+          const crossSpawn = require('cross-spawn');
+          const ALLOW = ["APPDATA","COMSPEC","HOMEDRIVE","HOMEPATH","LOCALAPPDATA","PATH","PATHEXT","PROCESSOR_ARCHITECTURE","PROGRAMDATA","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMW6432","SYSTEMDRIVE","SYSTEMROOT","TEMP","USERNAME","USERPROFILE","WINDIR"];
+          const env = {};
+          for (const k of ALLOW) if (process.env[k] !== undefined) env[k] = process.env[k];
+          const command = env.LOCALAPPDATA + '/bin/bash';
+          const args = ['C:\\HGD-proba\\Claude\\_instrumente\\instalare-windows-hgd\\conectori\\plugin/scripts/lansator.sh', 'pdfcraft'];
+          const lines = [
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"proba","version":"1"}}}',
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}',
+          ];
+          function session(name, fn) {
+            return new Promise((resolve) => {
+              let out = '', err = '', done = false;
+              const p = fn(command, args, { env, stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true });
+              const timer = setTimeout(() => { try { p.kill(); } catch (e) {} }, 60000);
+              p.on('error', (e) => { if (!done) { done = true; clearTimeout(timer); resolve({ name, error: String(e) }); } });
+              p.stdout.on('data', (d) => { out += d; if (/"id":2/.test(out) && out.trimEnd().endsWith('}')) p.stdin.end(); });
+              p.stderr.on('data', (d) => { err += d; });
+              p.stdin.on('error', () => {});
+              p.on('close', (code) => { if (!done) { done = true; clearTimeout(timer); resolve({ name, code, out, err }); } });
+              for (const l of lines) p.stdin.write(l + '\n');
+            });
+          }
+          (async () => {
+            console.log('command: ' + command);
+            console.log('HGD_CLAUDE_DIR in the server environment: ' + ('HGD_CLAUDE_DIR' in env));
+            let bad = 0;
+            for (const [name, fn] of [['cross-spawn', crossSpawn], ['child_process.spawn', spawn]]) {
+              const r = await session(name, fn);
+              const replies = (r.out || '').split(/\r?\n/).filter(Boolean);
+              const init = replies.find((l) => /"id":1[,}]/.test(l)) || '';
+              const list = replies.find((l) => /"id":2[,}]/.test(l)) || '';
+              const tools = (list.match(/"name"\s*:/g) || []).length;
+              const ok = !r.error && /"result"/.test(init) && /"serverInfo"/.test(init) && tools > 0;
+              if (!ok) bad++;
+              console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}: exit ${r.code}, ${tools} tools, error ${r.error || '-'}`);
+              console.log('     stderr: ' + (r.err || '').trim().replace(/\r?\n/g, ' | '));
+              if (!ok) console.log('     stdout: ' + (r.out || '').slice(0, 600));
+            }
+            process.exit(bad ? 1 : 0);
+          })();
+          '@ | Set-Content -Encoding utf8 spawn-test.js
+          node spawn-test.js
+
       - name: Profile merge, environment and launcher edge cases
         if: always()
         shell: pwsh
@@ -78,16 +134,18 @@ jobs:
           "recent file kept exactly (decoded): " + ($o.recent[0] -ceq 'C:\Dosare\Ștefan & Țâru <1>.pdf') + ' / ' + $o.recent[0]
           "trusted in profile: " + @($o.trusted).Count
           "backups: " + @(Get-ChildItem "$d\app.ron.inainte-UE-*").Count
-          "HGD_ARTCRAFT_LANSATOR=" + [Environment]::GetEnvironmentVariable('HGD_ARTCRAFT_LANSATOR', 'User')
           "HGD_CLAUDE_DIR=" + [Environment]::GetEnvironmentVariable('HGD_CLAUDE_DIR', 'User')
-          $l = [Environment]::GetEnvironmentVariable('HGD_ARTCRAFT_LANSATOR', 'User')
+          $l = "$env:LOCALAPPDATA\bin\bash.exe"
+          "launcher present: " + (Test-Path -LiteralPath $l)
           $s = 'C:/HGD-proba/Claude/_instrumente/instalare-windows-hgd/conectori/plugin/scripts/lansator.sh'
           & $l --version; "exit --version: $LASTEXITCODE"
           & $l $s necunoscut; "exit unknown tool (expect 2): $LASTEXITCODE"
           $env:HGD_CLAUDE_DIR = 'C:\HGD-proba\fara-artcraft'; New-Item -ItemType Directory $env:HGD_CLAUDE_DIR | Out-Null
           & $l $s pdfcraft; "exit without _artcraft (expect 1): $LASTEXITCODE"
           $env:HGD_CLAUDE_DIR = [Environment]::GetEnvironmentVariable('HGD_CLAUDE_DIR', 'User')
-          & $l --diagnostic $s pdfcraft; "exit diagnostic: $LASTEXITCODE"
+          & $l --diagnostic $s pdfcraft; "exit diagnostic with HGD_CLAUDE_DIR in the environment: $LASTEXITCODE"
+          $env:HGD_CLAUDE_DIR = $null
+          & $l --diagnostic $s pdfcraft; "exit diagnostic with HGD_CLAUDE_DIR only in the registry (expect 0): $LASTEXITCODE"
           Get-ChildItem "$env:LOCALAPPDATA\Programs\ArtCraft" -Recurse -Depth 1 | Select-Object -First 30 FullName
           Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Fonts" | Format-Table Name, Length
           Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'

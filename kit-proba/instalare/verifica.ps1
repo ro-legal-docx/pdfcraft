@@ -82,9 +82,11 @@ if (Test-Path -LiteralPath $prof) {
 } else { Consemneaza $false "lipsește profilul PdfCraft $prof" }
 
 # Conectorii: lansatorul, variabilele și o sesiune MCP reală prin lansator.
-$lans = if ($Proba) { Join-Path $Cache ("lansator-" + $Cfg.lansator.versiune + '\lansator.exe') } else { [Environment]::GetEnvironmentVariable('HGD_ARTCRAFT_LANSATOR', 'User') }
-Consemneaza ($lans -and (Test-Path -LiteralPath $lans) -and (Sha $lans) -eq $Cfg.lansator.sha256) "HGD_ARTCRAFT_LANSATOR = $lans"
+# Pluginul pornește conectorii cu "${LOCALAPPDATA:-}/bin/bash", adică %LOCALAPPDATA%\bin\bash.exe = lansatorul.
+$lans = Join-Path $LocalApp 'bin\bash.exe'
+Consemneaza ((Test-Path -LiteralPath $lans) -and (Sha $lans) -eq $Cfg.lansator.sha256) "lansatorul conectorilor $($Cfg.lansator.versiune): $lans"
 $cd = [Environment]::GetEnvironmentVariable('HGD_CLAUDE_DIR', 'User')
+$dinRegistru = [bool]$cd
 if (-not $cd) { $mk = [regex]::Match($Kit, '^(.*\\Claude)\\_instrumente\\', 'IgnoreCase'); if ($mk.Success) { $cd = $mk.Groups[1].Value } }
 if ($cd) { $env:HGD_CLAUDE_DIR = $cd }
 if ($Proba) { $env:HGD_ARTCRAFT_CACHE = $Cache }
@@ -106,6 +108,9 @@ function Sesiune-Mcp($unealta) {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $Utf8; $psi.StandardErrorEncoding = $Utf8
+    # Aplicația Claude nu transmite conectorilor variabilele proprii ale utilizatorului: lansatorul trebuie să
+    # găsească folderul Claude din registru. Proba pornește la fel, fără HGD_CLAUDE_DIR în mediu.
+    if (-not $Proba -and $dinRegistru) { $psi.EnvironmentVariables.Remove('HGD_CLAUDE_DIR') }
     $p = [Diagnostics.Process]::Start($psi)
     $out = $p.StandardOutput.ReadToEndAsync()
     $err = $p.StandardError.ReadToEndAsync()

@@ -1,6 +1,6 @@
 {
-  "data_kit": "2026-12-06",
-  "plugin_minim": "0.14.0",
+  "data_kit": "2026-12-07",
+  "plugin_minim": "0.15.0",
   "msi": [
     {
       "nume": "PdfCraft",
@@ -30,8 +30,8 @@
   ],
   "lansator": {
     "fisier": "conectori/lansator.exe",
-    "versiune": "1.0.0",
-    "sha256": "fdf4f79ceb89e29165a266d389c2eeb3db138e1f1d818cb4fb63a7182e613507"
+    "versiune": "1.1.0",
+    "sha256": "3eadc6710fcfa289e1be721699bb2497e7c7d00b0f762180607bfaa57d4ab714"
   },
   "numar_fisiere": 24
 }
