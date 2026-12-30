@@ -210,6 +210,9 @@ pub const WORDINGS: &[&str] = &[
     "The signer's certificate has been revoked ({}).",
     "The document's embedded revocation information shows that the signer's certificate has not been revoked.",
     "The signer's certificate was not checked for revocation: neither the document nor the signature carries revocation information that covers it, and PdfCraft does not check online.",
+    "The signer's certificate was not checked for revocation ({}).",
+    "The signer's certificate was revoked after the trusted signing time ({}), so the revocation does not affect this signature.",
+    "The signer's certificate was revoked after the signing time the signer claims ({}); only a trusted timestamp would prove the signature was made before the revocation.",
     // A standalone document timestamp, which is checked on its own.
     "The timestamp has no valid byte range.",
     "The timestamp's byte range does not match the file.",
