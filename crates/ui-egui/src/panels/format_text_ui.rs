@@ -417,7 +417,7 @@ fn font_groups(
         ];
         match installed {
             None => more.push(HostFontRow::notice(tl!("Finding document fonts…").to_string())),
-            Some([]) => more.push(HostFontRow::notice(tl!("No openly licensed document fonts found. Load a font file.").to_string())),
+            Some([]) => more.push(HostFontRow::notice(tl!("No embeddable document fonts found. Load a font file.").to_string())),
             Some(_) => {}
         }
         groups.push(more);
@@ -701,9 +701,9 @@ impl AddedFontAction {
             if let (Some(family), Some(page)) = (self.installed_family, page) {
                 let path = app
                     .installed_document_fonts(false)
-                    .and_then(|i| pick_installed(&i.files, &family, self.installed_style.as_deref()).map(|f| f.path.clone()));
-                if let Some(path) = path {
-                    app.use_paths(ctx, crate::files::FilePurpose::TextFont { page }, &[path]);
+                    .and_then(|i| pick_installed(&i.files, &family, self.installed_style.as_deref()).map(|f| (f.path.clone(), f.index)));
+                if let Some((path, face)) = path {
+                    app.use_font_file(ctx, page, path, face);
                 }
             }
         }
@@ -841,9 +841,9 @@ fn apply_paragraph(ctx: &egui::Context, app: &mut PdfCraftApp, ed: &mut LineEdit
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(family) = family {
-        let path = app.installed_document_fonts(false).and_then(|i| pick_installed(&i.files, &family, style.as_deref()).map(|f| f.path.clone()));
-        if let Some(path) = path {
-            app.use_paths(ctx, crate::files::FilePurpose::TextFont { page: ed.page }, &[path]);
+        let path = app.installed_document_fonts(false).and_then(|i| pick_installed(&i.files, &family, style.as_deref()).map(|f| (f.path.clone(), f.index)));
+        if let Some((path, face)) = path {
+            app.use_font_file(ctx, ed.page, path, face);
         }
     }
     #[cfg(target_arch = "wasm32")]

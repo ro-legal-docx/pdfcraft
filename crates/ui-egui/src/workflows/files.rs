@@ -74,7 +74,7 @@ pub(crate) struct InstalledFonts {
 fn picker_request(purpose: FilePurpose, multiple: bool) -> PickRequest {
     let request = if multiple { PickRequest::open_many(purpose.key()) } else { PickRequest::open(purpose.key()) };
     match purpose {
-        FilePurpose::TextFont { .. } => request.filter("TrueType / OpenType font", &["ttf", "otf"]),
+        FilePurpose::TextFont { .. } => request.filter("TrueType / OpenType font", &["ttf", "otf", "ttc"]),
         FilePurpose::RedactWords => request.filter(tl!("Text"), &["txt"]),
         FilePurpose::CreateMultiple | FilePurpose::CreateMultipleSeparate | FilePurpose::InsertPages | FilePurpose::Combine => {
             let all: Vec<&str> = std::iter::once("pdf").chain(pdfcraft_engine::CONVERTIBLE).collect();
@@ -345,11 +345,45 @@ impl PdfCraftApp {
         false
     }
 
+    /// An installed font file for this page's text, or face `face` of an installed collection.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn use_font_file(&mut self, ctx: &egui::Context, page: usize, path: std::path::PathBuf, face: Option<u32>) {
+        let Some(face) = face else {
+            return self.use_paths(ctx, FilePurpose::TextFont { page }, &[path]);
+        };
+        use std::io::Read;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "font".into());
+        let read = std::fs::File::open(&path)
+            .and_then(|f| {
+                let mut bytes = Vec::new();
+                f.take((16 << 20) + 1).read_to_end(&mut bytes)?;
+                Ok(bytes)
+            })
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| pdfcraft_engine::text_fonts::face_bytes(bytes, Some(face)));
+        match read {
+            Ok(bytes) => self.use_files(ctx, FilePurpose::TextFont { page }, vec![(name, bytes)]),
+            Err(e) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+        }
+    }
+
     /// Use picked files (also the entry point for tests and automation).
     pub fn use_files(&mut self, ctx: &egui::Context, purpose: FilePurpose, files: Vec<(String, Vec<u8>)>) {
         match purpose {
             FilePurpose::TextFont { page } => {
-                let Some((_, bytes)) = files.into_iter().next() else { return };
+                let Some((name, bytes)) = files.into_iter().next() else { return };
+                // A collection (.ttc) picked as a file loads its first face; Installed fonts… lists every face.
+                let bytes = if pdfcraft_engine::text_fonts::is_collection(&bytes) {
+                    match pdfcraft_engine::text_fonts::face_bytes(bytes, None) {
+                        Ok(face) => face,
+                        Err(e) => {
+                            self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]);
+                            return;
+                        }
+                    }
+                } else {
+                    bytes
+                };
                 let bytes = Arc::new(bytes);
                 if !self.apply_edit(ctx, Edit::RegisterTextFont { page, bytes: bytes.clone() }) {
                     return;
@@ -960,7 +994,7 @@ mod tests {
     }
 
     fn font(name: &str) -> pdfcraft_engine::text_fonts::FontFile {
-        pdfcraft_engine::text_fonts::FontFile { path: format!("{name}.ttf").into(), family: name.into(), face: name.into() }
+        pdfcraft_engine::text_fonts::FontFile { index: None, path: format!("{name}.ttf").into(), family: name.into(), face: name.into() }
     }
 
     #[test]
