@@ -393,7 +393,7 @@ impl Walk<'_> {
         let Some(dict) = object.as_dict() else { return };
         let names = match type3_code_to_glyph(self.doc, dict) {
             Ok(names) => names,
-            Err(error) => return self.unsure(error),
+            Err(error) => return self.unsure(error.into()),
         };
         let programs = res_dict(self.doc, dict, b"CharProcs");
         let own = dict.get(b"Resources").and_then(|o| self.doc.resolve(o).as_dict().cloned());
