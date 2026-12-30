@@ -46,6 +46,11 @@ fn bash_is_resolved_from_the_supplied_executable_path() {
 }
 
 fn run(identity: &str, profile: bool, legacy: bool, accepted: bool, call: bool) -> Output {
+    with_profile(identity, profile.then_some("Synthetic profile"), legacy, accepted, call)
+}
+
+fn with_profile(identity: &str, value: Option<&str>, legacy: bool, accepted: bool, call: bool) -> Output {
+    let profile = value.is_some_and(|s| !s.trim().is_empty());
     let setup = r#"
 export PATH=/usr/bin:/bin
 warn() { printf '%s\n' "$*" >&2; }
@@ -92,8 +97,8 @@ plutil() {
     let mut cmd = bash(&path);
     cmd.env("IDENTITY", identity).env("PROFILE", if profile { "1" } else { "0" });
     cmd.env("RESULT", if accepted { "Accepted" } else { "Invalid" });
-    if profile {
-        cmd.env("APPLE_KEYCHAIN_PROFILE", "Synthetic profile");
+    if let Some(value) = value {
+        cmd.env("APPLE_KEYCHAIN_PROFILE", value);
     }
     if legacy {
         for key in ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"] {
@@ -115,6 +120,20 @@ fn keychain_profile_takes_precedence_over_legacy_variables() {
     let out = run("Developer ID Application: Example", true, true, true, true);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stderr).contains("submit-auth-ok"));
+}
+
+#[test]
+fn blank_profiles_are_unset_for_both_submit_and_log() {
+    for profile in ["", " ", " \t\n "] {
+        let run = |legacy, accepted| with_profile("Example", Some(profile), legacy, accepted, legacy);
+        assert!(run(false, true).status.success());
+        let approved = run(true, true);
+        assert!(approved.status.success());
+        assert!(String::from_utf8_lossy(&approved.stderr).contains("submit-auth-ok"));
+        let rejected = run(true, false);
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("log-auth-ok"));
+    }
 }
 
 #[test]
