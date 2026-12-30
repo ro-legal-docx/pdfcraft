@@ -530,6 +530,17 @@ fn sign_as(
             TextField::new(label, Bind::bound(&mut *value)).placeholder(tl!("Optional")).show(ui);
         });
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Checkbox::new(Bind::bound(&mut d.timestamp)).label(tl!("Timestamp")).show(ui);
+        if d.timestamp {
+            let label = tl!("Timestamp server");
+            Field::new(label).show(ui, |ui, _| {
+                TextField::new(label, Bind::bound(&mut d.timestamp_url)).placeholder(tl!("Type the server address (http:// or https://)")).show(ui);
+            });
+            Notice::new(Tone::Info, tl!("Only a digest of the signature is sent to the timestamp server, not the document.")).show(ui);
+        }
+    }
     if in_os_key_store {
         let note = if entry.path.starts_with("windows:") {
             tl!("The key is in the Windows certificate store, which may ask to allow PdfCraft to use it.")

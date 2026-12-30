@@ -18,6 +18,15 @@ fn time(secs: i64) -> sign::Time {
     sign::Time::from_unix(secs)
 }
 
+/// The timestamp server `sign_document` was given (`timestamp_url`).
+struct TimestampServer<'a>(&'a str);
+
+impl sign::TimestampAuthority for TimestampServer<'_> {
+    fn timestamp(&self, request: &[u8]) -> std::result::Result<Vec<u8>, sign::SignError> {
+        pdfcraft_platform::timestamp_server::post(self.0, request).map_err(sign::SignError::Crypto)
+    }
+}
+
 /// The longest label `sign_document` takes (characters): a label is a few words.
 const MAX_LABEL_CHARS: usize = 200;
 
@@ -259,6 +268,11 @@ impl Automation {
         let reason = a.opt_str("reason")?.map(str::to_string);
         let location = a.opt_str("location")?.map(str::to_string);
         let contact = a.opt_str("contact")?.map(str::to_string);
+        // A timestamp server only when asked: without one nothing leaves the machine.
+        let timestamp_url = a.opt_str("timestamp_url")?.map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
+        if let Some(u) = &timestamp_url {
+            pdfcraft_platform::timestamp_server::check_url(u).map_err(bad)?;
+        }
         let signing = field.clone();
         let scripted = signing.as_deref().is_some_and(|f| {
             self.session.sign_event_scripted(doc_id, f, SignEvent::Before) || self.session.sign_event_scripted(doc_id, f, SignEvent::After)
@@ -286,7 +300,11 @@ impl Automation {
         };
         let opts =
             SignOptions { field, page, rect, reason, location, contact, certify, appearance, appearance_labels, graphic, ..SignOptions::default() };
-        let signed = self.session.sign(doc_id, &id, opts).map_err(|e| match e {
+        let signed = match &timestamp_url {
+            Some(url) => self.session.sign_with_timestamp(doc_id, &id, opts, &TimestampServer(url)),
+            None => self.session.sign(doc_id, &id, opts),
+        };
+        let signed = signed.map_err(|e| match e {
             // A graphic the signer refuses is the caller's to fix.
             pdfcraft_engine::EditError::Sign(m) if m.starts_with("the signature graphic") => bad(m),
             e => failed(e),

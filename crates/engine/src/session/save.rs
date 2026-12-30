@@ -337,7 +337,8 @@ impl Session {
     }
 
     /// [`Session::sign`], embedding an RFC 3161 signature timestamp (PAdES B-T) produced by
-    /// `tsa`. The transport lives with the caller; the engine never opens a socket.
+    /// `tsa`, the chain completed from the trusted certificates as there. The transport lives
+    /// with the caller; the engine never opens a socket.
     pub fn sign_with_timestamp(
         &self,
         doc: DocId,
@@ -351,7 +352,7 @@ impl Session {
             opts.date = self.signing_date();
         }
         let cos = drawn_for_first_signature(writable(&editor.cos)?);
-        let signed = Arc::new(pdfcraft_sign::sign_with_timestamp(&cos, id, &opts, tsa)?);
+        let signed = Arc::new(pdfcraft_sign::sign_with_timestamp_and_issuers(&cos, id, &opts, tsa, &self.trust.certs)?);
         // Checked like a save before anyone writes it (#2166).
         self.check_save(doc, &signed)?;
         Ok(signed)

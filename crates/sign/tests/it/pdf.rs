@@ -3867,6 +3867,22 @@ fn an_id_without_its_issuer_is_signed_with_the_issuer_from_the_trusted_certifica
     assert_eq!(trusted.iter().find(|s| s.signed).unwrap().status, Status::Valid);
 }
 
+#[test]
+fn a_timestamped_signature_also_gets_its_issuer_from_the_trusted_certificates() {
+    let full = pkcs12::open(&data("chain.p12"), "test").unwrap();
+    let ca = full.chain.first().cloned().expect("chain.p12 holds its root");
+    let mut bare = pkcs12::open(&data("chain.p12"), "test").unwrap();
+    bare.chain.clear();
+    let tsa = TestTsa { id: tsa_id(), time: Time { year: 2026, month: 10, day: 6, hour: 12, minute: 0, second: 0 } };
+    let signed = pdfcraft_sign::sign_with_timestamp_and_issuers(&open(&fixture()), &bare, &opts(), &tsa, &[ca.clone()]).unwrap();
+    let doc = open(&signed);
+    let s = signatures(&doc, &signed, &TrustStore::default()).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.chain.len(), 2, "the issuer is embedded");
+    assert!(s.timestamp, "the timestamp is embedded: {:?}", s.details);
+    assert_eq!(s.timestamp_time, Some(tsa.time));
+    assert_eq!(count_embedded(&signed, &ca.raw), 1);
+}
+
 /// How many times the DER certificate `cert` appears in the file's signature (`/Contents` is hex).
 fn count_embedded(signed: &[u8], cert: &[u8]) -> usize {
     let hex: String = cert.iter().map(|b| format!("{b:02X}")).collect();

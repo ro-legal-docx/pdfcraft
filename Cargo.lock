@@ -6533,9 +6533,12 @@ name = "pdfcraft-platform"
 version = "0.23.2"
 dependencies = [
  "async-channel",
+ "base64 0.23.1",
  "futures-lite",
  "log",
  "rustix 1.1.6",
+ "security-framework",
+ "ureq",
  "zbus",
 ]
 

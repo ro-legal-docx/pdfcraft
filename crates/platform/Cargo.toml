@@ -11,7 +11,15 @@ workspace = true
 [dependencies]
 log = { workspace = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# RFC 3161 timestamp requests to the server the user configured (PAdES B-T). The same client,
+# TLS stack and OS certificate verification the update checker already uses.
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
+base64 = "0.23"
+
 [target.'cfg(target_os = "macos")'.dependencies]
+# The timestamp server's user name and password, kept in the login Keychain.
+security-framework = "3.7"
 # Atomic saves use explicit xattr size queries and fall back to plain fsync if F_FULLFSYNC is refused.
 rustix = { version = "1.1.6", features = ["fs"] }
 

@@ -235,6 +235,7 @@ impl PdfCraftApp {
                 slots.initials = self.initials.clone();
                 slots
             }),
+            timestamp_server: Some(self.timestamp_server.clone()),
             sign_graphic: Some(self.sign_graphic.clone()),
             // macOS Keychain and Windows store identities are read from their OS key stores each time.
             digital_ids: Some(
@@ -626,6 +627,7 @@ impl PdfCraftApp {
             self.initials = slots.initials;
         }
         // An unreadable choice (a damaged image) falls back to the name.
+        self.timestamp_server = s.timestamp_server.as_deref().unwrap_or_default().trim().to_owned();
         self.sign_graphic = s.sign_graphic.clone().unwrap_or_default();
         if let Some(ids) = &s.digital_ids {
             self.digital_ids = ids.clone();

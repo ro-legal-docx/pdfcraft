@@ -126,6 +126,9 @@ pub struct SignDraft {
     pub password: String,
     pub reason: String,
     pub location: String,
+    /// Add an RFC 3161 timestamp from `timestamp_url` (PAdES B-T).
+    pub timestamp: bool,
+    pub timestamp_url: String,
     pub appearance: Appearance,
     pub graphic: SignGraphic,
     /// The image the dialog holds (remembered or chosen), so Image can be chosen again.
@@ -150,6 +153,8 @@ impl SignDraft {
             password: String::new(),
             reason: String::new(),
             location: String::new(),
+            timestamp: false,
+            timestamp_url: String::new(),
             appearance: Appearance::default(),
             graphic: SignGraphic::Name,
             image: None,
@@ -157,6 +162,17 @@ impl SignDraft {
             error: None,
             confirm_remove: None,
         }
+    }
+}
+
+/// The timestamp server chosen in Sign as (RFC 3161 over HTTP, `pdfcraft_platform`).
+#[cfg(not(target_arch = "wasm32"))]
+struct TimestampServer<'a>(&'a str);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl sign::TimestampAuthority for TimestampServer<'_> {
+    fn timestamp(&self, request: &[u8]) -> Result<Vec<u8>, sign::SignError> {
+        pdfcraft_platform::timestamp_server::post(self.0, request).map_err(sign::SignError::Crypto)
     }
 }
 
@@ -282,6 +298,9 @@ impl PdfCraftApp {
         if let SignGraphic::Image(image) = &self.sign_graphic {
             draft.image = Some(image.clone());
         }
+        // The server last used is offered again, ticked.
+        draft.timestamp_url = self.timestamp_server.clone();
+        draft.timestamp = !draft.timestamp_url.is_empty();
         self.sign_draft = Some(draft);
         // A dynamic form's preSign scripts run now, as signing the field begins, so what they
         // change and say shows before the signer confirms (DA 31's date the signature and lock the
@@ -489,6 +508,16 @@ impl PdfCraftApp {
             _ => None,
         };
         let choice = d.graphic.clone();
+        // A timestamp server only when ticked: without one nothing leaves the machine.
+        #[cfg(not(target_arch = "wasm32"))]
+        let timestamp = match d.timestamp.then(|| d.timestamp_url.trim().to_string()) {
+            Some(u) if u.is_empty() => return Err("Enter the timestamp server's address, or untick Timestamp.".into()),
+            Some(u) => {
+                pdfcraft_platform::timestamp_server::check_url(&u)?;
+                Some(u)
+            }
+            None => None,
+        };
         let opts = SignOptions {
             field: d.field.clone(),
             page: d.page,
@@ -517,7 +546,14 @@ impl PdfCraftApp {
             // the step stays pending, and is taken back if signing ends without a signature.
             let field = opts.field.clone();
             let pending = app.presign.take();
-            let signed = match app.session.sign(doc_id, &id, opts) {
+            #[cfg(not(target_arch = "wasm32"))]
+            let signed = match &timestamp {
+                Some(url) => app.session.sign_with_timestamp(doc_id, &id, opts, &TimestampServer(url)),
+                None => app.session.sign(doc_id, &id, opts),
+            };
+            #[cfg(target_arch = "wasm32")]
+            let signed = app.session.sign(doc_id, &id, opts);
+            let signed = match signed {
                 Ok(s) => s,
                 Err(e) => {
                     app.presign = pending;
@@ -541,6 +577,10 @@ impl PdfCraftApp {
             #[cfg(target_os = "macos")]
             crate::macos_association::repair(&path);
             app.sign_graphic = choice;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(url) = &timestamp {
+                app.timestamp_server = url.clone();
+            }
             if let Some(view) = app.views.iter_mut().find(|v| v.id == doc_id) {
                 view.invalidate_content();
             }

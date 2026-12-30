@@ -152,6 +152,7 @@ pub struct Signature {
     /// Both saved slots use screen-space pad coordinates. Absent in 0.23.0 configurations.
     pub pad_coordinates: Option<bool>,
     pub signatures: Option<craft::review::ui::signature::SignatureSettings>,
+    pub timestamp_server: Option<String>,
     pub sign_graphic: Option<crate::sign_ui::SignGraphic>,
     pub digital_ids: Option<Vec<crate::DigitalIdEntry>>,
     /// PEM text of each trusted certificate.

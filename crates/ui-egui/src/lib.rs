@@ -733,6 +733,8 @@ pub struct PdfCraftApp {
     pub signature: Option<craft::review::SavedSignature>,
     pub initials: Option<craft::review::SavedSignature>,
     /// What visible digital signatures show on their left.
+    /// Last RFC 3161 server selected for signing.
+    pub timestamp_server: String,
     pub sign_graphic: sign_ui::SignGraphic,
     /// The Comment Properties dialog, while it is open.
     pub comment_props: Option<comment_props::CommentPropsDialog>,

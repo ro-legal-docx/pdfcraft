@@ -194,6 +194,18 @@ pub fn sign_with_timestamp(
     sign_inner(doc, id, opts, Some(tsa), &[])
 }
 
+/// [`sign_with_timestamp`], completing the signer's chain from `issuers` as
+/// [`sign_with_issuers`] does.
+pub fn sign_with_timestamp_and_issuers(
+    doc: &Document,
+    id: &DigitalId,
+    opts: &SignOptions,
+    tsa: &dyn crate::timestamp::TimestampAuthority,
+    issuers: &[Certificate],
+) -> Result<Vec<u8>, SignError> {
+    sign_inner(doc, id, opts, Some(tsa), issuers)
+}
+
 /// Extra `/Contents` headroom for an attached RFC 3161 token (a TSA response with its
 /// certificate chain is typically 4–8 KiB; the token is also size-capped on parsing).
 const TOKEN_RESERVE: usize = 16 * 1024;

@@ -515,6 +515,7 @@ impl PdfCraftApp {
             export_status: None,
             signature: None,
             initials: None,
+            timestamp_server: String::new(),
             sign_graphic: sign_ui::SignGraphic::Name,
             comment_props: None,
             redact_prefs: RedactPrefs::default(),
