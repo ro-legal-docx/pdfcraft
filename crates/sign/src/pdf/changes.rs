@@ -135,6 +135,7 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
         old_form,
         placed_annots: &placed_annots,
         annot_budget: &annot_budget,
+        previous_arrays: Cell::new(None),
         signed_resources: &signed_resources,
         old_info,
         dss: &dss,
@@ -302,11 +303,21 @@ struct ChangedObjectClassifier<'a> {
     page_nodes: &'a HashSet<u32>,
     kids_arrays: &'a HashSet<u32>,
     placed_annots: &'a HashSet<u32>,
+    // A changed file may point thousands of pages at one pair of arrays.
+    // The classification depends on the revisions and the full references,
+    // including generation, never on a page's other keys.
+    previous_arrays: Cell<Option<ComparedArrays>>,
     annot_budget: &'a Cell<usize>,
     signed_resources: &'a HashMap<u32, bool>,
     old_info: Option<u32>,
     old_form: Option<u32>,
     dss: &'a HashSet<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct ComparedArrays {
+    key: (ObjRef, ObjRef),
+    change: Option<&'static str>,
 }
 
 impl ChangedObjectClassifier<'_> {
@@ -411,10 +422,19 @@ impl ChangedObjectClassifier<'_> {
     fn page_change_kind(&self, d: &Dict, before: Option<&Dict>) -> Option<&'static str> {
         match before {
             Some(b) if !same_but_annots(d, b) => Some(kind::PAGE_CONTENT),
-            Some(b) => match (annot_refs(self.old, b.get(b"Annots"), self.annot_budget), annot_refs(self.doc, d.get(b"Annots"), self.annot_budget)) {
-                (Some(was), Some(now)) => self.annots_change(&was, &now),
-                _ => Some(kind::OTHER),
-            },
+            Some(b) => {
+                let (old, new) = (b.get(b"Annots"), d.get(b"Annots"));
+                let keys = old.and_then(Object::as_ref).zip(new.and_then(Object::as_ref));
+                if let Some(hit) = self.previous_arrays.get().filter(|hit| Some(hit.key) == keys) {
+                    return hit.change;
+                }
+                let change = match (annot_refs(self.old, old, self.annot_budget), annot_refs(self.doc, new, self.annot_budget)) {
+                    (Some(was), Some(now)) => self.annots_change(&was, &now),
+                    _ => Some(kind::OTHER),
+                };
+                self.previous_arrays.set(keys.map(|key| ComparedArrays { key, change }));
+                change
+            }
             None => Some(kind::PAGE_CONTENT),
         }
     }
@@ -1139,6 +1159,7 @@ mod tests {
             kids_arrays: &none,
             placed_annots: &none,
             annot_budget: &budget,
+            previous_arrays: Cell::new(None),
             signed_resources: &resources,
             old_info: None,
             old_form: None,
