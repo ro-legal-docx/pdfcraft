@@ -294,16 +294,8 @@ impl Walk<'_> {
                     // Painting ends the path, independently of q/Q.
                     path = 0;
                 }
-                b"sh" => {
-                    if mask.is_some() {
-                        self.uncertain_paint = true;
-                    }
-                }
-                b"BI" => {
-                    if mask.is_some() || fill.is_some() || stroke.is_some() {
-                        self.uncertain_paint = true;
-                    }
-                }
+                b"sh" => self.uncertain_paint |= mask.is_some(),
+                b"BI" => self.uncertain_paint |= mask.is_some() || fill.is_some() || stroke.is_some(),
                 b"Do" => {
                     if mask.is_some() || fill.is_some() || stroke.is_some() {
                         self.uncertain_paint = true;
