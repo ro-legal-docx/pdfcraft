@@ -3874,12 +3874,17 @@ fn a_timestamped_signature_also_gets_its_issuer_from_the_trusted_certificates() 
     let mut bare = pkcs12::open(&data("chain.p12"), "test").unwrap();
     bare.chain.clear();
     let tsa = TestTsa { id: tsa_id(), time: Time { year: 2026, month: 10, day: 6, hour: 12, minute: 0, second: 0 } };
-    let signed = pdfcraft_sign::sign_with_timestamp_and_issuers(&open(&fixture()), &bare, &opts(), &tsa, &[ca.clone()]).unwrap();
+    let signed = pdfcraft_sign::sign_with_timestamp_and_issuers(&open(&fixture()), &bare, &opts(), &tsa, std::slice::from_ref(&ca)).unwrap();
     let doc = open(&signed);
     let s = signatures(&doc, &signed, &TrustStore::default()).into_iter().find(|s| s.signed).unwrap();
     assert_eq!(s.chain.len(), 2, "the issuer is embedded");
     assert!(s.timestamp, "the timestamp is embedded: {:?}", s.details);
-    assert_eq!(s.timestamp_time, Some(tsa.time));
+    // Its time counts only once the timestamp authority is trusted.
+    assert_eq!(s.timestamp_time, None);
+    let trusted = signatures(&doc, &signed, &TrustStore { certs: vec![tsa.id.certificate.clone(), ca.clone()] });
+    let s = trusted.into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.timestamp_time, Some(tsa.time), "{:?}", s.details);
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
     assert_eq!(count_embedded(&signed, &ca.raw), 1);
 }
 
