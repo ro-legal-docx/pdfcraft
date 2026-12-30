@@ -84,8 +84,8 @@ fn app_id() -> &'static str {
     if is_nightly() { NIGHTLY_APP_ID } else { APP_ID }
 }
 
-fn app_title() -> &'static str {
-    if is_nightly() { "PdfCraft Nightly" } else { "PdfCraft" }
+fn app_title() -> String {
+    if is_nightly() { "PdfCraft Nightly".into() } else { pdfcraft_engine::build_info::app_name() }
 }
 
 fn app_icon_png() -> &'static [u8] {
@@ -410,7 +410,7 @@ fn main() -> eframe::Result {
     let started = Rc::new(Cell::new(false));
     startup_stage(startup_time, if choice == RendererChoice::Gl { "initializing OpenGL" } else { "initializing wgpu" });
     let result = eframe::run_native(
-        app_title(),
+        &app_title(),
         native_options(launch.integrated(), first),
         app_creator(
             launch.clone(),
@@ -430,7 +430,7 @@ fn main() -> eframe::Result {
             startup_stage(startup_time, "retrying with OpenGL");
             (launch.frame, launch.requires_native_frame) = frame_for(eframe::Renderer::Glow);
             eframe::run_native(
-                app_title(),
+                &app_title(),
                 native_options(launch.integrated(), eframe::Renderer::Glow),
                 app_creator(
                     launch,
@@ -1083,7 +1083,7 @@ mod nightly_bootstrap_tests {
     fn stable_defaults_and_nightly_version_line() {
         assert!(!is_nightly());
         assert_eq!(app_id(), APP_ID);
-        assert_eq!(app_title(), "PdfCraft");
+        assert_eq!(app_title(), pdfcraft_engine::build_info::app_name());
         assert_eq!(app_icon_png(), APP_ICON_PNG);
         assert!(!built_version().is_empty());
         assert_eq!(nightly_version_line(), format!("PdfCraft {} (nightly-v1)", built_version()));

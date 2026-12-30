@@ -19,7 +19,7 @@ impl PdfCraftApp {
     /// Whether the app asks for a newer release on its first frame (off until the desktop app turns it on).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_startup_update_check(&mut self, on: bool) {
-        self.startup_check = on;
+        self.startup_check = on && pdfcraft_engine::build_info::startup_update_check();
     }
 
     /// Help ▸ Check for updates: ask for the latest release. The result dialog opens while the

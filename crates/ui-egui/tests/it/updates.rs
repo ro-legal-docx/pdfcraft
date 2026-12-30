@@ -155,8 +155,15 @@ fn the_preference_keeps_the_check_at_start_from_reaching_the_network() {
     // The same start with the preference left on does ask, so a count of none below means
     // the preference held the check back and not that it hadn't run yet.
     let (mut h, calls) = started_with("{}");
-    run_until_asked(&mut h, &calls, std::time::Duration::from_secs(30));
-    assert_eq!(calls.load(SeqCst), 1, "on, the app asks at start");
+    let automatic = pdfcraft_engine::build_info::startup_update_check();
+    run_until_asked(&mut h, &calls, if automatic { std::time::Duration::from_secs(30) } else { std::time::Duration::from_millis(500) });
+    assert_eq!(calls.load(SeqCst), usize::from(automatic), "startup obeys the compiled policy");
+    if !automatic {
+        assert!(h.execute("help.check_updates"));
+        settle(&mut h);
+        assert!(update_dialog_open(&h));
+        assert_eq!(calls.load(SeqCst), 1);
+    }
 
     let (mut h, calls) = started_with(r#"{"update_check_at_start": false}"#);
     run_until_asked(&mut h, &calls, std::time::Duration::from_millis(500));
