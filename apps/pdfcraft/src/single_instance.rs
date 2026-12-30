@@ -64,6 +64,7 @@ pub enum Claim {
 /// over at once are kept until the UI takes them.
 pub struct Server {
     /// Feeds `intake`; the socket thread keeps a clone.
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     sender: IntakeSender,
     /// The window's context, set by [`Server::connect`]; a batch that arrives earlier wakes nothing.
     ctx: Arc<OnceLock<egui::Context>>,
@@ -72,7 +73,7 @@ pub struct Server {
 }
 
 impl Server {
-    #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     fn new() -> Self {
         let ctx: Arc<OnceLock<egui::Context>> = Arc::default();
         let woken = Arc::clone(&ctx);
