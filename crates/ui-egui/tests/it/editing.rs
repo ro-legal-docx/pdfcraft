@@ -10674,7 +10674,9 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
-            let mut app = crate::control::new_app();
+            // Helvetica and Times are built in. Keep the system scan queued so
+            // catalog replacement cannot race selection or the popup's click.
+            let mut app = crate::support::held_app(std::sync::Arc::new(craft::host::ManualJobs::new()));
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "test.pdf", None, pdf).expect("fixture opens");
             app

@@ -2358,7 +2358,9 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
     let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
-            let mut app = app_on(Arc::new(ScriptedFiles::new()), &Written::default());
+            // Entering Edit starts automatic OCR on this full-page picture.
+            // Settle it before a click can request a second, manual run.
+            let mut app = crate::support::test_app(crate::support::host_with(Arc::new(craft::host::InlineJobs), Arc::new(ScriptedFiles::new())));
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "pic.pdf", None, pdf.to_vec()).unwrap();
             app

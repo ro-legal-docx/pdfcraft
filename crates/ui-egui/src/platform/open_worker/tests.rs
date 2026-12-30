@@ -697,20 +697,10 @@ fn file_open_converts_an_office_document_on_the_worker() {
 }
 
 fn synthetic_docx() -> Vec<u8> {
-    let mut writer = craft::zip::Writer::new();
-    {
-        for (name, body) in [
-            (
-                "[Content_Types].xml",
-                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>",
-            ),
-            (
-                "word/document.xml",
-                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>Synthetic</w:t></w:r></w:p></w:body></w:document>",
-            ),
-        ] {
-            writer.add(name, body.as_bytes(), craft::zip::Compression::Deflated).expect("add zip entry");
-        }
-    }
-    writer.finish().expect("finish zip")
+    // A real OPC package (including its root relationship), just like
+    // the engine conversion test. A pair of XML entries is not a DOCX.
+    let mut session = pdfcraft_engine::Session::new();
+    let pdf = session.create_from_text("source", "Synthetic").unwrap();
+    let id = session.open("source.pdf", None, pdf, None).unwrap();
+    session.get(id).unwrap().export_office(pdfcraft_engine::compare::OfficeFormat::Docx)
 }
