@@ -331,7 +331,9 @@ impl Session {
         }
         // A typed Password-field value is not signed into the file (#3926), as it isn't saved.
         let cos = drawn_for_first_signature(writable(&editor.cos)?);
-        Ok(Arc::new(pdfcraft_sign::sign(&cos, id, &opts)?))
+        // The trusted certificates (the EU list, when loaded) complete the signer's chain: a
+        // token often holds only the signer's certificate.
+        Ok(Arc::new(pdfcraft_sign::sign_with_issuers(&cos, id, &opts, &self.trust.certs)?))
     }
 
     /// [`Session::sign`], embedding an RFC 3161 signature timestamp (PAdES B-T) produced by

@@ -3834,3 +3834,42 @@ fn the_catalogs_perms_do_not_change_under_no_changes() {
         );
     }
 }
+
+#[test]
+fn an_id_without_its_issuer_is_signed_with_the_issuer_from_the_trusted_certificates() {
+    // A token (CertDigital, certSIGN) often holds only the signer's certificate.
+    let full = pkcs12::open(&data("chain.p12"), "test").unwrap();
+    let ca = full.chain.first().cloned().expect("chain.p12 holds its root");
+    let mut bare = pkcs12::open(&data("chain.p12"), "test").unwrap();
+    bare.chain.clear();
+    let chain_of = |signed: &[u8]| {
+        let doc = open(signed);
+        let sigs = signatures(&doc, signed, &TrustStore::default());
+        sigs.into_iter().find(|s| s.signed).expect("a signed field").chain
+    };
+    // Without issuers only the signer's certificate is embedded: no chain can be built from the file.
+    let alone = pdfcraft_sign::sign(&open(&fixture()), &bare, &opts()).unwrap();
+    assert_eq!(chain_of(&alone).len(), 1);
+    // With the trusted certificates the issuer is embedded, and the file alone yields the chain.
+    let unrelated = pkcs12::open(&data("ec-p256.p12"), "test").unwrap().certificate;
+    let completed = pdfcraft_sign::sign_with_issuers(&open(&fixture()), &bare, &opts(), &[unrelated.clone(), ca.clone()]).unwrap();
+    let chain = chain_of(&completed);
+    assert_eq!(chain.len(), 2, "{:?}", chain.iter().map(|c| c.display_name()).collect::<Vec<_>>());
+    assert_eq!(chain[1].raw, ca.raw);
+    // An ID that already carries its issuer doesn't get it twice; an unrelated certificate is left out.
+    let again = pdfcraft_sign::sign_with_issuers(&open(&fixture()), &full, &opts(), &[ca.clone(), unrelated.clone()]).unwrap();
+    let embedded = count_embedded(&again, &ca.raw);
+    assert_eq!(embedded, 1);
+    assert_eq!(count_embedded(&completed, &unrelated.raw), 0);
+    // Trusting the root, the completed signature is valid.
+    let doc = open(&completed);
+    let trusted = signatures(&doc, &completed, &TrustStore { certs: vec![ca] });
+    assert_eq!(trusted.iter().find(|s| s.signed).unwrap().status, Status::Valid);
+}
+
+/// How many times the DER certificate `cert` appears in the file's signature (`/Contents` is hex).
+fn count_embedded(signed: &[u8], cert: &[u8]) -> usize {
+    let hex: String = cert.iter().map(|b| format!("{b:02X}")).collect();
+    let text = String::from_utf8_lossy(signed).to_uppercase();
+    text.matches(&hex).count()
+}

@@ -150,7 +150,35 @@ pub fn has_signatures(doc: &Document) -> bool {
 /// from an earlier value) shows that instead of its value. A caller that wants the values kept
 /// draws the fields first, as `Session::sign` in the engine does.
 pub fn sign(doc: &Document, id: &DigitalId, opts: &SignOptions) -> Result<Vec<u8>, SignError> {
-    sign_inner(doc, id, opts, None)
+    sign_inner(doc, id, opts, None, &[])
+}
+
+/// [`sign`], completing the signer's chain from `issuers` (the trusted certificates): a token or
+/// file that holds only the signer's certificate (a CertDigital or certSIGN token) would
+/// otherwise leave the signature without its issuing CA, and a verifier without that CA in its
+/// own trust list could not build the chain.
+pub fn sign_with_issuers(doc: &Document, id: &DigitalId, opts: &SignOptions, issuers: &[Certificate]) -> Result<Vec<u8>, SignError> {
+    sign_inner(doc, id, opts, None, issuers)
+}
+
+/// The certificates embedded with the signer's: the ID's own chain, then the issuers that
+/// `issuers` adds up to a root (each once), so the signature carries its whole path.
+fn signing_chain(id: &DigitalId, issuers: &[Certificate]) -> Vec<Certificate> {
+    let mut chain = id.chain.clone();
+    if issuers.is_empty() {
+        return chain;
+    }
+    let own: Vec<Certificate> = crate::x509::build_chain(&id.certificate, &id.chain, None).into_iter().cloned().collect();
+    let Some(last) = own.last() else { return chain };
+    if last.is_self_signed() {
+        return chain;
+    }
+    for c in crate::x509::build_chain(last, issuers, None).into_iter().skip(1) {
+        if c.raw != id.certificate.raw && !chain.iter().any(|x| x.raw == c.raw) {
+            chain.push(c.clone());
+        }
+    }
+    chain
 }
 
 /// Sign and embed an RFC 3161 signature timestamp from `tsa` (PAdES B-T). The transport is the
@@ -163,7 +191,7 @@ pub fn sign_with_timestamp(
     opts: &SignOptions,
     tsa: &dyn crate::timestamp::TimestampAuthority,
 ) -> Result<Vec<u8>, SignError> {
-    sign_inner(doc, id, opts, Some(tsa))
+    sign_inner(doc, id, opts, Some(tsa), &[])
 }
 
 /// Extra `/Contents` headroom for an attached RFC 3161 token (a TSA response with its
@@ -175,7 +203,9 @@ fn sign_inner(
     id: &DigitalId,
     opts: &SignOptions,
     tsa: Option<&dyn crate::timestamp::TimestampAuthority>,
+    issuers: &[Certificate],
 ) -> Result<Vec<u8>, SignError> {
+    let chain = signing_chain(id, issuers);
     // A pending security change would make the incremental save a full rewrite that applies
     // or removes protection as it signs (and breaks existing signatures): save it first.
     if doc.encryption_changed() {
@@ -186,8 +216,7 @@ fn sign_inner(
     let earlier_signatures = has_signatures(&doc);
     let root = doc.root().ok_or_else(|| SignError::Pdf("the document has no catalog".into()))?;
     let alg = id.key.preferred_digest();
-    let reserve =
-        8192 + id.certificate.raw.len() + id.chain.iter().map(|c| c.raw.len()).sum::<usize>() + if tsa.is_some() { TOKEN_RESERVE } else { 0 };
+    let reserve = 8192 + id.certificate.raw.len() + chain.iter().map(|c| c.raw.len()).sum::<usize>() + if tsa.is_some() { TOKEN_RESERVE } else { 0 };
     let name = id.certificate.display_name();
     // The signature dictionary.
     let mut v = Dict::new();
@@ -377,7 +406,7 @@ fn sign_inner(
     br_text.resize(width, b' ');
     out[br_at..br_at + width].copy_from_slice(&br_text);
     let digest = alg.digest(&[&out[..start], &out[end..]]);
-    let base = crate::cms::sign_detached(&id.key, &id.certificate, &id.chain, alg, &digest)?;
+    let base = crate::cms::sign_detached(&id.key, &id.certificate, &chain, alg, &digest)?;
     let cms = match tsa {
         None => base,
         Some(t) => {
