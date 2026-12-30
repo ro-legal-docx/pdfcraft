@@ -886,7 +886,13 @@ fn a_collection_face_is_listed_and_imported_by_its_number() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| (f["font"].as_str().unwrap().to_owned(), f["face"].as_u64(), f["path"].as_str().unwrap().rsplit('/').next().unwrap().to_owned()))
+        .map(|f| {
+            (
+                f["font"].as_str().unwrap().to_owned(),
+                f["face"].as_u64(),
+                std::path::Path::new(f["path"].as_str().unwrap()).file_name().unwrap().to_str().unwrap().to_owned(),
+            )
+        })
         .collect();
     let expected = [("Inter-Medium", Some(1), "pair.ttc"), ("Inter-Regular", Some(0), "pair.ttc"), ("Inter-Regular", None, "single.ttf")];
     assert_eq!(listed, expected.map(|(f, i, p)| (f.to_owned(), i, p.to_owned())), "{found}");
