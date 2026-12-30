@@ -101,7 +101,6 @@ pub fn post(url: &str, query: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read as _;
 
     #[test]
     fn addresses_are_checked_before_anything_is_sent() {
@@ -124,8 +123,7 @@ mod tests {
             let Some((mut stream, _)) = listener.and_then(|l| l.accept().ok()) else { return seen };
             let mut buf = [0u8; 4096];
             // Read the headers, then the body by Content-Length.
-            loop {
-                let Ok(n) = stream.read(&mut buf) else { break };
+            while let Ok(n) = stream.read(&mut buf) {
                 if n == 0 {
                     break;
                 }
