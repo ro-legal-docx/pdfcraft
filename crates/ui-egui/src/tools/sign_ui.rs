@@ -970,9 +970,14 @@ mod tests {
         use crate::i18n::{Lang, has, tr};
         let english = AppearanceLabels::default();
         assert_eq!(appearance_labels(Lang::EN), (english.clone(), false));
-        // Latin-script catalogs the signature's font can draw: stamped in the language once every
+        let ro = Lang::from_code("ro").unwrap();
+        let (labels, fallback) = appearance_labels(ro);
+        assert!(!fallback);
+        assert_eq!(labels.location, tr(ro, &english.location));
+        assert!(labels.location.contains('ț'));
+        // Catalogs the signature fonts can draw: stamped in the language once every
         // label is translated there.
-        for code in ["de", "es", "fr", "it", "pt-br", "pl", "tr", "sl", "hu"] {
+        for code in ["de", "es", "fr", "it", "pt-br", "pl", "tr", "sl", "hu", "ro", "ru", "uk", "bg", "kk", "el", "cs", "lt"] {
             let lang = Lang::from_code(code).unwrap();
             if !english.fields().into_iter().all(|(_, source)| has(lang, source)) {
                 continue;
@@ -983,7 +988,7 @@ mod tests {
                 assert_eq!(ours, tr(lang, source), "{code}: {field}");
             }
         }
-        for code in ["zh-hans", "zh-hant", "ja", "ru", "uk", "bg", "kk", "el", "te", "cs", "lt", "ar"] {
+        for code in ["zh-hans", "zh-hant", "ja", "te", "ar"] {
             assert_eq!(appearance_labels(Lang::from_code(code).unwrap()), (english.clone(), true), "{code}");
         }
         for lang in Lang::all() {

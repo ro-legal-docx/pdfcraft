@@ -363,7 +363,7 @@ pub(super) fn graphic_of(signature: Option<&SavedSignature>, g: &SignGraphic) ->
 /// The labels are stamped into the document, so they are all in `lang` or all in English, never a
 /// mix. English when `lang` is English; when it is written right to left (its catalog is kept in
 /// display order, not the order a PDF stores text in); when one label has no translation; or when
-/// the signature's font can't draw one (Chinese, Japanese, Cyrillic, Greek in Helvetica), which
+/// the signature's font can't draw one (for example, Chinese or Japanese), which
 /// signing would refuse. The English words are the sign crate's own, so they can't drift apart.
 pub(crate) fn appearance_labels(lang: crate::i18n::Lang) -> (AppearanceLabels, bool) {
     let english = AppearanceLabels::default();

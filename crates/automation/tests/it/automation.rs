@@ -8861,7 +8861,7 @@ fn signing_with_translated_labels_through_tools() {
             "a label Helvetica can't draw",
             "labels.signed_by: the standard fonts can't draw \"数\" (U+6570)",
         ),
-        (json!({ "labels": { "reason": "Причина: " } }), "even one this signature doesn't show", "labels.reason"),
+        (json!({ "labels": { "reason": "理由: " } }), "even one this signature doesn't show", "labels.reason"),
         (json!({ "labels": { "signer": "Von" } }), "an unknown label", "unknown label \"signer\""),
         (json!({ "labels": { "date": 1 } }), "not a string", "labels.date must be a string"),
         (json!({ "labels": "Datum" }), "not an object", "labels must be an object"),

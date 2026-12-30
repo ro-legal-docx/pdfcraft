@@ -45,6 +45,17 @@ impl Default for AppearanceLabels {
     }
 }
 
+/// The stamp embeds Inter if the standard encoding is insufficient. Verify the
+/// complete string in that face, including any earlier encodable characters.
+fn unsupported_label(text: &str) -> Option<char> {
+    pdfcraft_fonts::first_undrawable(text)?;
+    let inter = pdfcraft_fonts::INTER_REGULAR;
+    if pdfcraft_fonts::embedding::covers(inter, text) {
+        return None;
+    }
+    text.chars().find(|c| !pdfcraft_fonts::embedding::covers(inter, &c.to_string()))
+}
+
 impl AppearanceLabels {
     /// Each label with its field name (`signed_by`, `distinguished_name`, `reason`, `location`,
     /// `date`), in the order the visible signature shows them.
@@ -62,7 +73,7 @@ impl AppearanceLabels {
     /// can't draw, and that character. Signing refuses such a label when it is shown, so an
     /// interface checks its translated labels here and falls back to [`Default`] if one fails.
     pub fn first_undrawable(&self) -> Option<(&'static str, char)> {
-        self.fields().into_iter().find_map(|(field, text)| pdfcraft_fonts::first_undrawable(text).map(|c| (field, c)))
+        self.fields().into_iter().find_map(|(field, text)| unsupported_label(text).map(|c| (field, c)))
     }
 }
 
@@ -530,7 +541,7 @@ pub fn display_date(pdf: &str) -> String {
 /// name, the certificate's subject, the reason or the location) has a character neither font can
 /// draw: signing invisibly, or leaving that part out, still works. A graphic doesn't change this:
 /// the name it replaces on the left is still among the details. A label that is drawn
-/// ([`AppearanceLabels`], the caller's words) must be drawable in Helvetica, and is refused otherwise.
+/// ([`AppearanceLabels`], the caller's words) uses the same font selection as its value.
 ///
 /// `turn` is the widget's `/MK /R` (0, 90, 180 or 270; anything else counts as 0): the layout is
 /// drawn upright in the box as turned by it, and a `/Matrix` maps that box onto `rect`.
@@ -573,12 +584,14 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
         // those that are drawn, as each is drawn only beside its detail.
         let has = |v: Option<&str>| v.is_some_and(|v| !v.is_empty());
         let drawn = [a.name, a.distinguished_name, a.reason && has(opts.reason.as_deref()), a.location && has(opts.location.as_deref()), a.date];
-        let mut labels = opts.appearance_labels.fields().into_iter().zip(drawn).filter(|&(_, on)| a.labels && on);
-        if let Some((field, c)) = labels.find_map(|((field, text), _)| first_undrawable(text).map(|c| (field, c))) {
-            return Err(SignError::Unsupported(format!(
-                "{}; pass that label in Western European characters, or leave the labels out of the visible signature",
-                undrawable_message(&format!("the {field} label of the visible signature"), c)
-            )));
+        for ((field, text), _) in opts.appearance_labels.fields().into_iter().zip(drawn).filter(|&(_, on)| a.labels && on) {
+            if let Some(c) = unsupported_label(text) {
+                return Err(SignError::Unsupported(format!(
+                    "the signature fonts cannot draw \"{c}\" (U+{:04X}) in the {field} label of the visible signature; change it or leave the labels out",
+                    u32::from(c)
+                )));
+            }
+            needs_unicode |= first_undrawable(text).is_some();
         }
     }
     let mut lines: Vec<String> = Vec::new();

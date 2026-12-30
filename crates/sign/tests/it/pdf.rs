@@ -2942,12 +2942,27 @@ fn visible_appearance_text_helvetica_cannot_draw_is_refused() {
     assert_eq!(s.reason.as_deref(), Some("同意此文件"));
 }
 
+#[test]
+fn a_label_alone_selects_the_embedded_font_and_the_signature_validates() {
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()] };
+    let labels =
+        pdfcraft_sign::AppearanceLabels { signed_by: "Semnat și ștampilat de".into(), date: "Dată și locație: ".into(), ..Default::default() };
+    assert_eq!(labels.first_undrawable(), None);
+    let options = SignOptions { appearance_labels: labels, ..opts() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &options).unwrap();
+    let (_, res) = appearance_of(&signed, "Signature1");
+    assert!(res.get(b"Font").and_then(|o| o.as_dict()).unwrap().contains(b"PCFull0"));
+    let s = signatures(&open(&signed), &signed, &trust).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.status, Status::Valid);
+}
+
 /// The labels are the caller's words (a translation), so they are checked as the details are: a
-/// label Helvetica can't draw is refused with the label and the character, never drawn as `?`.
+/// label neither face can draw is refused with the label and the character, never drawn as `?`.
 /// Only labels that are drawn count: one whose detail is hidden, or empty, or with the labels
 /// turned off or the signature invisible, signs. Labels it can draw are what the stamp says.
 #[test]
-fn appearance_labels_helvetica_cannot_draw_are_refused() {
+fn appearance_labels_neither_font_can_draw_are_refused() {
     use pdfcraft_sign::{Appearance, AppearanceLabels};
     let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
     assert_eq!(AppearanceLabels::default().first_undrawable(), None, "the English labels are drawable");
@@ -2963,8 +2978,12 @@ fn appearance_labels_helvetica_cannot_draw_are_refused() {
     assert!(matches!(err, SignError::Unsupported(_)), "{err:?}");
     assert!(m.contains("\"数\" (U+6570)") && m.contains("the signed_by label") && m.contains("leave the labels out"), "{m}");
     let russian_date = AppearanceLabels { date: "Дата: ".into(), ..AppearanceLabels::default() };
-    let m = sign(russian_date.clone(), Appearance::default(), opts()).unwrap_err().to_string();
-    assert!(m.contains("the date label") && m.contains("U+0414"), "{m}");
+    let cyrillic = sign(russian_date.clone(), Appearance::default(), opts()).unwrap();
+    let (_, res) = appearance_of(&cyrillic, "Signature1");
+    assert!(res.get(b"Font").and_then(|o| o.as_dict()).unwrap().contains(b"PCFull0"));
+    let unavailable = AppearanceLabels { date: "日: ".into(), ..AppearanceLabels::default() };
+    let m = sign(unavailable.clone(), Appearance::default(), opts()).unwrap_err().to_string();
+    assert!(m.contains("the date label") && m.contains("U+65E5"), "{m}");
     let reason_only = AppearanceLabels { reason: "原因：".into(), ..AppearanceLabels::default() };
     let shown = Appearance { reason: true, ..Appearance::default() };
     assert!(sign(reason_only.clone(), shown.clone(), opts()).unwrap_err().to_string().contains("the reason label"));
@@ -2974,6 +2993,7 @@ fn appearance_labels_helvetica_cannot_draw_are_refused() {
     sign(reason_only.clone(), shown.clone(), SignOptions { reason: None, ..opts() }).unwrap();
     sign(reason_only, shown, SignOptions { reason: Some(String::new()), ..opts() }).unwrap();
     sign(chinese.clone(), Appearance { labels: false, ..Appearance::default() }, opts()).unwrap();
+    sign(unavailable, Appearance { date: false, ..Appearance::default() }, opts()).unwrap();
     sign(russian_date, Appearance { date: false, ..Appearance::default() }, opts()).unwrap();
     sign(chinese, Appearance::default(), SignOptions { rect: None, ..opts() }).unwrap();
 
@@ -3026,9 +3046,7 @@ fn visible_appearance_draws_central_european_characters_with_embedded_font() {
     assert_eq!(s.reason.as_deref(), Some("Podpisano s potrdilom"));
 }
 
-/// A label Helvetica can't draw is refused even when a detail already needs the embedded font: the
-/// labels never choose the font, so a Japanese label beside a Latin Extended name is never written
-/// as the wrong glyphs.
+/// Japanese still cannot be drawn when a Latin Extended name selects Inter.
 #[test]
 fn appearance_label_outside_helvetica_is_refused_beside_an_embedded_font_name() {
     use pdfcraft_sign::{Appearance, AppearanceLabels};
