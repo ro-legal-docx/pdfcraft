@@ -13,14 +13,35 @@ fn bad(m: impl Into<String>) -> ToolError {
     ToolError::InvalidArgs(m.into())
 }
 
+fn timestamp_argument(value: Option<&str>, wasm: bool) -> Result<Option<String>> {
+    if wasm && value.is_some() {
+        return Err(bad("timestamp_url is unavailable on wasm32: this build cannot contact a timestamp server"));
+    }
+    Ok(value.map(str::trim).filter(|url| !url.is_empty()).map(str::to_owned))
+}
+
+#[test]
+fn wasm_refuses_every_supplied_timestamp_url_before_signing() {
+    for value in ["https://example.invalid", " ", ""] {
+        assert!(
+            matches!(timestamp_argument(Some(value), true), Err(ToolError::InvalidArgs(msg)) if msg.contains("timestamp_url") && msg.contains("wasm32"))
+        );
+    }
+    assert!(matches!(timestamp_argument(None, true), Ok(None)));
+    assert!(matches!(timestamp_argument(Some("  "), false), Ok(None)));
+    assert!(matches!(timestamp_argument(Some(" https://example.invalid "), false), Ok(Some(url)) if url == "https://example.invalid"));
+}
+
 /// Seconds since 1970 → a DER time.
 fn time(secs: i64) -> sign::Time {
     sign::Time::from_unix(secs)
 }
 
 /// The timestamp server `sign_document` was given (`timestamp_url`).
+#[cfg(not(target_arch = "wasm32"))]
 struct TimestampServer<'a>(&'a str);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl sign::TimestampAuthority for TimestampServer<'_> {
     fn timestamp(&self, request: &[u8]) -> std::result::Result<Vec<u8>, sign::SignError> {
         pdfcraft_platform::timestamp_server::post(self.0, request).map_err(sign::SignError::Crypto)
@@ -76,8 +97,9 @@ fn labels_arg(v: &Value) -> Result<sign::AppearanceLabels> {
     }
     if let Some((field, c)) = labels.first_undrawable() {
         return Err(bad(format!(
-            "labels.{field}: {}",
-            pdfcraft_engine::undrawable_message(&format!("the {field} label of the visible signature"), c)
+            "labels.{field}: the standard fonts can't draw \"{}\" (U+{:04X}) in the {field} label of the visible signature; use Western European text or characters covered by Inter",
+            c.escape_debug(),
+            u32::from(c)
         )));
     }
     Ok(labels)
@@ -269,7 +291,10 @@ impl Automation {
         let location = a.opt_str("location")?.map(str::to_string);
         let contact = a.opt_str("contact")?.map(str::to_string);
         // A timestamp server only when asked: without one nothing leaves the machine.
-        let timestamp_url = a.opt_str("timestamp_url")?.map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
+        let timestamp_url = timestamp_argument(a.opt_str("timestamp_url")?, cfg!(target_arch = "wasm32"))?;
+        #[cfg(target_arch = "wasm32")]
+        let _ = timestamp_url;
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(u) = &timestamp_url {
             pdfcraft_platform::timestamp_server::check_url(u).map_err(bad)?;
         }
@@ -300,6 +325,9 @@ impl Automation {
         };
         let opts =
             SignOptions { field, page, rect, reason, location, contact, certify, appearance, appearance_labels, graphic, ..SignOptions::default() };
+        #[cfg(target_arch = "wasm32")]
+        let signed = self.session.sign(doc_id, &id, opts);
+        #[cfg(not(target_arch = "wasm32"))]
         let signed = match &timestamp_url {
             Some(url) => self.session.sign_with_timestamp(doc_id, &id, opts, &TimestampServer(url)),
             None => self.session.sign(doc_id, &id, opts),
