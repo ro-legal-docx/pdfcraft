@@ -428,15 +428,21 @@ fn iban(s: &[char], i: usize) -> Option<usize> {
     // The IBAN's characters uppercased, read up to the country's length.
     let mut digits = Vec::with_capacity(len);
     let mut j = i;
-    let mut after_space = false;
+    let mut after_sep = false;
+    // The one separator this IBAN uses between its groups, once it has used one.
+    let mut sep: Option<char> = None;
     while digits.len() < len {
         match s.get(j) {
             Some(c) if c.is_ascii_alphanumeric() => {
                 digits.push(c.to_ascii_uppercase());
-                after_space = false;
+                after_sep = false;
             }
-            // A single space between two groups of four.
-            Some(&' ') if digits.len() % 4 == 0 && !after_space => after_space = true,
+            // A single space, or a single hyphen ("RO69-RNCB-0082-…"), between two groups of
+            // four; one IBAN keeps to one of them.
+            Some(&c) if (c == ' ' || c == '-') && digits.len() % 4 == 0 && !after_sep && sep.is_none_or(|x| x == c) => {
+                after_sep = true;
+                sep = Some(c);
+            }
             _ => return None,
         }
         j += 1;
@@ -883,6 +889,18 @@ mod tests {
             assert_eq!(found(iban_pattern, "DEAB 3704 0044 0532 0130 00"), Vec::<String>::new());
             // A space-separated suffix does not glue to the IBAN.
             assert_eq!(found(iban_pattern, "DE89 3704 0044 0532 0130 00 123"), vec!["DE89 3704 0044 0532 0130 00"]);
+        }
+    }
+
+    #[test]
+    fn iban_accepts_hyphens_between_groups_of_four_but_not_mixed_or_misplaced() {
+        assert_eq!(found(Pattern::Iban, "Cont RO69-RNCB-0082-0441-1111-0001 cu cratime."), vec!["RO69-RNCB-0082-0441-1111-0001"]);
+        assert_eq!(found(Pattern::Iban, "DE89-3704-0044-0532-0130-00"), vec!["DE89-3704-0044-0532-0130-00"]);
+        // A trailing hyphen is not part of the IBAN.
+        assert_eq!(found(Pattern::Iban, "DE89-3704-0044-0532-0130-00-"), vec!["DE89-3704-0044-0532-0130-00"]);
+        // Mixed separators, a hyphen in the wrong place, two hyphens or a wrong check digit are not marked.
+        for s in ["DE89-3704 0044-0532-0130-00", "DE89 3704-0044 0532 0130 00", "DE89-3704-0044-0532-013-000", "DE89--3704-0044-0532-0130-00", "DE89-3704-0044-0532-0130-01"] {
+            assert_eq!(found(Pattern::Iban, s), Vec::<String>::new(), "{s}");
         }
     }
 
