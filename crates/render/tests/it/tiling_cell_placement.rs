@@ -83,7 +83,7 @@ fn blue_centroid(page: &Page, cx: f64, cy: f64, radius: f64) -> Option<((f64, f6
             sy += w * py;
         }
     }
-    (sum > 0.0).then(|| ((sx / sum, sy / sum), sum))
+    if sum > 0.0 { Some(((sx / sum, sy / sum), sum)) } else { None }
 }
 
 /// Checks every cell `(k, m)` whose blue square's centre falls in the page rectangle `area`
