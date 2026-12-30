@@ -597,9 +597,8 @@ impl Walk {
                 let b = self.stroke_box(b);
                 if scope.hits(b) {
                     if scope.mode == Mode::Apply {
-                        self.out.error.get_or_insert_with(|| CosError::Syntax {
-                            offset: 0,
-                            detail: "a path under a mark is left open by other content, so its paint can't be followed".into(),
+                        self.out.error.get_or_insert_with(|| {
+                            RedactError::Refused("a path under a mark is left open by other content, so its paint can't be followed".into())
                         });
                     } else {
                         self.out.residue += 1;

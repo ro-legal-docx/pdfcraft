@@ -709,6 +709,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         Signature {
             pad_coordinates: Some(true),
             signatures,
+            timestamp_server: r.text("timestamp_server"),
             sign_graphic,
             digital_ids: r.list("digital_ids"),
             trusted: r.list("trusted"),

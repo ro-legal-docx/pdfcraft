@@ -841,7 +841,8 @@ fn apply_paragraph(ctx: &egui::Context, app: &mut PdfCraftApp, ed: &mut LineEdit
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(family) = family {
-        let path = app.installed_document_fonts(false).and_then(|i| pick_installed(&i.files, &family, style.as_deref()).map(|f| (f.path.clone(), f.index)));
+        let path =
+            app.installed_document_fonts(false).and_then(|i| pick_installed(&i.files, &family, style.as_deref()).map(|f| (f.path.clone(), f.index)));
         if let Some((path, face)) = path {
             app.use_font_file(ctx, ed.page, path, face);
         }
