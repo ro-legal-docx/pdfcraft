@@ -899,7 +899,13 @@ mod tests {
         // A trailing hyphen is not part of the IBAN.
         assert_eq!(found(Pattern::Iban, "DE89-3704-0044-0532-0130-00-"), vec!["DE89-3704-0044-0532-0130-00"]);
         // Mixed separators, a hyphen in the wrong place, two hyphens or a wrong check digit are not marked.
-        for s in ["DE89-3704 0044-0532-0130-00", "DE89 3704-0044 0532 0130 00", "DE89-3704-0044-0532-013-000", "DE89--3704-0044-0532-0130-00", "DE89-3704-0044-0532-0130-01"] {
+        for s in [
+            "DE89-3704 0044-0532-0130-00",
+            "DE89 3704-0044 0532 0130 00",
+            "DE89-3704-0044-0532-013-000",
+            "DE89--3704-0044-0532-0130-00",
+            "DE89-3704-0044-0532-0130-01",
+        ] {
             assert_eq!(found(Pattern::Iban, s), Vec::<String>::new(), "{s}");
         }
     }
