@@ -525,12 +525,24 @@ pub(crate) struct DssEvidence<'a> {
     left: usize,
     /// A cap stopped the array being read in full.
     pub(crate) cut: bool,
+    /// A stream was passed over because it could not be decoded within the evidence size cap.
+    /// Not a cap on the array, so it leaves `cut` alone, but the evidence is not all read.
+    pub(crate) skipped: bool,
 }
 
 impl<'a> DssEvidence<'a> {
     pub(crate) fn new(doc: &'a Document, dss: &Dict, key: &[u8]) -> Self {
         let items = dss.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).unwrap_or_default();
-        DssEvidence { doc, items: items.into_iter(), seen: HashSet::new(), tried: HashSet::new(), taken: 0, left: MAX_DSS_BYTES, cut: false }
+        DssEvidence {
+            doc,
+            items: items.into_iter(),
+            seen: HashSet::new(),
+            tried: HashSet::new(),
+            taken: 0,
+            left: MAX_DSS_BYTES,
+            cut: false,
+            skipped: false,
+        }
     }
 }
 
@@ -565,7 +577,10 @@ impl Iterator for DssEvidence<'_> {
             }
             self.taken += 1;
             // A stream past the evidence cap would not parse as evidence either.
-            let Ok(bytes) = s.decoded_within(crate::revocation::MAX_EVIDENCE) else { continue };
+            let Ok(bytes) = s.decoded_within(crate::revocation::MAX_EVIDENCE) else {
+                self.skipped = true;
+                continue;
+            };
             let Some(left) = self.left.checked_sub(bytes.len()) else {
                 self.cut = true;
                 return None;
@@ -603,7 +618,7 @@ fn check_dss_revocation(
     archive: &crate::cms::RevocationArchive,
     info: &mut SignatureInfo,
 ) -> DssRevocation {
-    use crate::revocation::{CertificateList, OcspResponse, RevocationStatus};
+    use crate::revocation::{CertificateList, OcspResponse, ResponderCrls, RevocationStatus};
     let Some(signer) = signer else { return DssRevocation::NotRevoked };
     let Some(at) = *at else {
         info.details.push(Detail::of(
@@ -625,11 +640,13 @@ fn check_dss_revocation(
     let mut covered = false;
     let mut sources = Vec::new();
     let mut cut = archive.cut;
+    let mut responder_crls = ResponderCrls::none();
     let mut dss_crls = dss.as_ref().map(|d| DssEvidence::new(doc, d, b"CRLs"));
     let crls = archive.crls.iter().cloned().chain(dss_crls.iter_mut().flat_map(|e| e.by_ref()));
     for r in crls {
         let Ok(list) = CertificateList::parse(&r) else { continue };
         sources.push("CRL");
+        responder_crls.add(&list, issuer);
         match list.check(signer, issuer, at) {
             RevocationStatus::Revoked { at } => {
                 revoked = Some(at);
@@ -642,12 +659,16 @@ fn check_dss_revocation(
     }
     cut |= dss_crls.as_ref().is_some_and(|e| e.cut);
     if revoked.is_none() {
+        // The archive and DSS both contribute evidence about delegates.
+        if cut || dss_crls.as_ref().is_some_and(|e| e.skipped) {
+            responder_crls.mark_incomplete();
+        }
         let mut dss_ocsps = dss.as_ref().map(|d| DssEvidence::new(doc, d, b"OCSPs"));
         let ocsps = archive.ocsps.iter().cloned().chain(dss_ocsps.iter_mut().flat_map(|e| e.by_ref()));
         for r in ocsps {
             let Ok(resp) = OcspResponse::parse(&r) else { continue };
             sources.push("OCSP");
-            match resp.check(signer, issuer, at) {
+            match resp.check_with_crls(signer, issuer, at, &responder_crls) {
                 RevocationStatus::Revoked { at } => {
                     revoked = Some(at);
                     break;
