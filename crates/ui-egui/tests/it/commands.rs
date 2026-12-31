@@ -324,8 +324,10 @@ fn a_tool_chosen_with_an_already_open_file_focuses_its_tab_and_still_runs() {
     // The file is already open, but the Home tab is showing (no active document).
     let mut h = harness_picking(Some(&path), move |app| {
         app.open_path(&opened);
-        app.active = None;
     });
+    // Finish the worker open before returning to Home, so the pick must focus an existing tab.
+    support::wait_until(&mut h, "already open file", |app| app.views.len() == 1 && app.active == Some(0));
+    h.state_mut().active = None;
     run_command(&mut h, "export.text");
     h.run_steps(3);
     let app = h.state();
